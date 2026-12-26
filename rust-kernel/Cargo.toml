@@ -1,0 +1,33 @@
+[package]
+name = "ml-dsa-87-kernel"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+libcrux-ml-dsa = { version = "0.0.9", default-features = false, features = [
+  "mldsa44",
+  "mldsa65",
+  "mldsa87",
+] }
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+rust_2018_idioms = { level = "deny", priority = -1 }
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+float_arithmetic = "deny"
+lossy_float_literal = "deny"
+mem_forget = "deny"
+rc_buffer = "deny"
+rest_pat_in_fully_bound_structs = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+unimplemented = "deny"
+unnecessary_safety_comment = "deny"
+unnecessary_safety_doc = "deny"
+verbose_file_reads = "deny"
