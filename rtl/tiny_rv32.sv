@@ -1,7 +1,9 @@
 // Compact multi-cycle RV32IC processor with EBR-backed register file and shared 33-bit ALU/AGU.
+// Parameter MEM_WORDS must be a multiple of 32 words; SC_HARDENED enables fixed 31-cycle shifts.
 module tiny_rv32 #(
-    parameter integer MEM_WORDS = 2048,
-    parameter integer ADDR_W    = $clog2(MEM_WORDS)
+    parameter integer MEM_WORDS   = 2048,
+    parameter bit     SC_HARDENED = 1'b0,
+    parameter integer ADDR_W      = $clog2(MEM_WORDS)
 ) (
     input  wire              clk,
     input  wire              rst,
@@ -38,6 +40,7 @@ module tiny_rv32 #(
   reg [      31:0] ir;
   reg              inst_is_rvc;
   reg [      31:0] rs1_val;
+  reg [       4:0] sh_rem;
 
   function automatic [ADDR_W-1:0] reg_addr(input logic [4:0] r);
     begin
@@ -306,6 +309,8 @@ module tiny_rv32 #(
   end
 
   wire rd_nz = (rd != 5'd0);
+  wire sh_done = SC_HARDENED ? (sh_rem == 5'd0) : (rs2 == 5'd0);
+  wire exec_sh0 = (!SC_HARDENED) && (alu_b[4:0] == 5'd0);
 
   always_comb begin
     mem_addr = pc[ADDR_W+1:2];
@@ -336,7 +341,7 @@ module tiny_rv32 #(
               mem_addr = br_target[ADDR_W+1:2];
             end
             7'h13, 7'h33: begin
-              if (!is_shift_op || alu_b[4:0] == 5'd0) begin
+              if (!is_shift_op || exec_sh0) begin
                 mem_addr  = reg_addr(rd);
                 mem_wstrb = rd_nz ? 4'b1111 : 4'b0000;
               end
@@ -368,7 +373,7 @@ module tiny_rv32 #(
         end
         S_SHIFT: begin
           mem_addr = reg_addr(rd);
-          if (rs2 == 5'd0) mem_wstrb = rd_nz ? 4'b1111 : 4'b0000;
+          if (sh_done) mem_wstrb = rd_nz ? 4'b1111 : 4'b0000;
         end
         S_LOAD_WB: begin
           mem_addr  = reg_addr(rd);
@@ -389,6 +394,7 @@ module tiny_rv32 #(
       ir          <= 32'h00000013;
       inst_is_rvc <= 1'b0;
       rs1_val     <= 32'd0;
+      sh_rem      <= 5'd0;
     end else begin
       case (state)
         S_IF0:   state <= S_IF1;
@@ -440,10 +446,15 @@ module tiny_rv32 #(
               else state <= S_IF0;
             end
             default: begin
-              if (is_shift_op && alu_b[4:0] != 5'd0) begin
-                ir[24:20] <= alu_b[4:0] - 5'd1;
-                rs1_val   <= sh_next_val;
-                state     <= S_SHIFT;
+              if (is_shift_op && !exec_sh0) begin
+                if (SC_HARDENED) sh_rem <= 5'd30;
+                if (alu_b[4:0] != 5'd0) begin
+                  ir[24:20] <= alu_b[4:0] - 5'd1;
+                  rs1_val   <= sh_next_val;
+                end else begin
+                  ir[24:20] <= 5'd0;
+                end
+                state <= S_SHIFT;
               end else begin
                 pc    <= seq_pc[ADDR_W+1:1];
                 state <= S_IF0;
@@ -452,12 +463,15 @@ module tiny_rv32 #(
           endcase
         end
         S_SHIFT: begin
-          if (rs2 == 5'd0) begin
+          if (sh_done) begin
             pc    <= seq_pc[ADDR_W+1:1];
             state <= S_IF0;
           end else begin
-            ir[24:20] <= rs2 - 5'd1;
-            rs1_val   <= sh_next_val;
+            if (SC_HARDENED) sh_rem <= sh_rem - 5'd1;
+            if (rs2 != 5'd0) begin
+              ir[24:20] <= rs2 - 5'd1;
+              rs1_val   <= sh_next_val;
+            end
           end
         end
         S_LOAD_WB: begin

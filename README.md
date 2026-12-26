@@ -6,7 +6,7 @@ CIRCT lowers the `rtl/crypto_alu.mlir` multiply-accumulate datapath to SystemVer
 
 ## Supported Algorithms
 
-Select the active algorithm on `algo_sel[2:0]` when pulsing `start`:
+When you pulse `start`, drive the target algorithm code on `algo_sel[2:0]`:
 
 | `algo_sel` | Algorithm | Standard                                      | Output Format (`pk \|\| sk`)                 | Output Size |
 | :--------- | :-------- | :-------------------------------------------- | :------------------------------------------- | ----------: |
@@ -18,35 +18,46 @@ Select the active algorithm on `algo_sel[2:0]` when pulsing `start`:
 | `3'd5`     | P-384     | FIPS 186-5 A.2.2 (`SHAKE256(seed \|\| 0x05)`) | `0x04 \|\| X \|\| Y` (97 B) \|\| `d` (48 B)  |       145 B |
 | `3'd6`     | P-521     | FIPS 186-5 A.2.2 (`SHAKE256(seed \|\| 0x06)`) | `0x04 \|\| X \|\| Y` (133 B) \|\| `d` (66 B) |       199 B |
 
-## Resource Utilization (`iCE40UP5K-SG48`)
+## Build-Time Parameterization and Utilization (`iCE40UP5K-SG48`)
 
-| Resource                                         |  Used | Available | Utilization |
-| :----------------------------------------------- | ----: | --------: | ----------: |
-| `ICESTORM_LC` (4-input LUT + carry + FF)         | 1,355 |     5,280 |       25.7% |
-| `SB_RAM40_4K` (4 Kbit EBR)                       |    16 |        30 |       53.3% |
-| `SB_SPRAM256KA` (256 Kbit SPRAM)                 |     0 |         4 |        0.0% |
-| `SB_MAC16` (16x16 DSP)                           |     0 |         8 |        0.0% |
-| `SB_IO` (package pins in `rtl/upduino_v3_1.pcf`) |    25 |        39 |       64.1% |
+The design exposes two build-time parameters across RTL (`rtl/pqc_ecc_ice40.sv`), firmware (`fw/keygen_fw.c`), and Nix (`flake.nix`):
+
+- `SC_HARDENED` (`0` default, `1` hardened) enables a shadow 72-bit MAC accumulator in `rtl/crypto_alu.mlir` and fixed 31-cycle constant-time shifts in `rtl/tiny_rv32.sv`. Firmware adds branchless modular reductions, projective coordinate blinding, and fixed-length complete scalar multiplication.
+- `MEM_WORDS` (`2048` default = 16 EBRs, multiple of 32 words) sets the unified EBR memory depth with zero extra register-file logic.
+
+| Configuration              | `ICESTORM_LC` (`/ 5,280`) | `SB_RAM40_4K` (`/ 30`) | `SB_SPRAM256KA` (`/ 4`) | `SB_MAC16` (`/ 8`) | `SB_IO` (`/ 39`) |    `Fmax` |
+| :------------------------- | ------------------------: | ---------------------: | ----------------------: | -----------------: | ---------------: | --------: |
+| Default (`SC_HARDENED=0`)  |             1,341 (25.4%) |             16 (53.3%) |                0 (0.0%) |           0 (0.0%) |       25 (64.1%) | 19.53 MHz |
+| Hardened (`SC_HARDENED=1`) |             1,554 (29.4%) |             16 (53.3%) |                0 (0.0%) |           0 (0.0%) |       25 (64.1%) | 14.79 MHz |
 
 ## Build and Verification
 
-Run the full build, synthesis, bitstream pack, and verification flow from any directory:
+Run the full synthesis, timing, algebraic key-validity, and cycle-invariance checks from any directory:
 
 ```sh
-nix develop "git+file://$HOME/code/dev-worktrees/github.com/johnrichardrinehart/ml-dsa-87-rtl/feat-hls-setup" -c bash "$HOME/code/dev-worktrees/github.com/johnrichardrinehart/ml-dsa-87-rtl/feat-hls-setup/scripts/verify_all.sh"
+nix flake check "git+file://$HOME/code/dev-worktrees/github.com/johnrichardrinehart/ml-dsa-87-rtl/main"
+```
+
+Build the default or side-channel-hardened bitstream package:
+
+```sh
+nix build --no-link "git+file://$HOME/code/dev-worktrees/github.com/johnrichardrinehart/ml-dsa-87-rtl/main#default"
+nix build --no-link "git+file://$HOME/code/dev-worktrees/github.com/johnrichardrinehart/ml-dsa-87-rtl/main#hardened"
 ```
 
 Enter the interactive development shell from any directory:
 
 ```sh
-nix develop "git+file://$HOME/code/dev-worktrees/github.com/johnrichardrinehart/ml-dsa-87-rtl/feat-hls-setup"
+nix develop "git+file://$HOME/code/dev-worktrees/github.com/johnrichardrinehart/ml-dsa-87-rtl/main"
 ```
 
-Flash `build/pqc_ecc_ice40.bin` to the UPduino v3.1 SPI flash with `iceprog build/pqc_ecc_ice40.bin`.
+## Hardware Interface Contract
 
-## Pin Protocol
-
-1. Assert `rst` high for at least four `clk` cycles, then deassert `rst`.
-2. Stream 32 seed bytes on `seed_byte[7:0]` with `seed_we` high for 32 `clk` cycles.
-3. Drive `algo_sel[2:0]` and pulse `start` high for one `clk` cycle.
-4. Capture each output byte on `key_byte[7:0]` on every cycle where `key_valid` is high until `done` pulses high.
+1. Supply a 12 MHz clock on `clk` (UPduino v3.1 pin 20).
+2. Drive all synchronous control inputs on `clk` rising edges.
+3. Assert `rst` high for at least four `clk` cycles.
+4. Deassert `rst`.
+5. Stream 32 caller-supplied entropic seed bytes on `seed_byte[7:0]` with `seed_we` high for 32 `clk` cycles.
+6. Set `algo_sel[2:0]` to the target algorithm code.
+7. Pulse `start` high for one `clk` cycle.
+8. While `done` is low, capture `key_byte[7:0]` on each `clk` cycle where `key_valid` is high.

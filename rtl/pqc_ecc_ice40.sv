@@ -1,7 +1,9 @@
-// Top-level iCE40UP5K-SG48 key generator supporting 7 PQC and ECC algorithms in 16 EBRs.
+// Top-level iCE40UP5K-SG48 key generator supporting 7 PQC and ECC algorithms.
+// Build-time parameters: MEM_WORDS (EBR depth, default 2048 = 16 EBRs) and SC_HARDENED (default 1'b0).
 module pqc_ecc_ice40 #(
-    parameter integer             MEM_WORDS = 2048,
-    parameter logic   [8*256-1:0] ROM_HEX   = "rtl/fw_rom.hex"
+    parameter integer             MEM_WORDS   = 2048,
+    parameter bit                 SC_HARDENED = 1'b0,
+    parameter logic   [8*256-1:0] ROM_HEX     = "rtl/fw_rom.hex"
 ) (
     input  wire       clk,
     input  wire       rst,
@@ -76,8 +78,9 @@ module pqc_ecc_ice40 #(
   end
 
   tiny_rv32 #(
-      .MEM_WORDS(MEM_WORDS),
-      .ADDR_W   (ADDR_W)
+      .MEM_WORDS  (MEM_WORDS),
+      .SC_HARDENED(SC_HARDENED),
+      .ADDR_W     (ADDR_W)
   ) u_cpu (
       .clk       (clk),
       .rst       (rst || seed_we),
@@ -97,13 +100,14 @@ module pqc_ecc_ice40 #(
   );
 
   crypto_alu u_crypto_alu (
-      .clk      (clk),
-      .rst      (rst),
-      .cmd_valid(alu_cmd_valid),
-      .cmd_we   (mmio_we),
-      .cmd_addr (mmio_addr),
-      .cmd_wdata(mmio_wdata),
-      .rdata    (alu_rdata),
-      .busy     (alu_busy)
+      .clk        (clk),
+      .rst        (rst),
+      .sc_hardened(SC_HARDENED),
+      .cmd_valid  (alu_cmd_valid),
+      .cmd_we     (mmio_we),
+      .cmd_addr   (mmio_addr),
+      .cmd_wdata  (mmio_wdata),
+      .rdata      (alu_rdata),
+      .busy       (alu_busy)
   );
 endmodule
