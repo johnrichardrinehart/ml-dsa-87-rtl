@@ -1,0 +1,9 @@
+/build/
+/obj_dir/
+/rtl/obj_dir/
+/rtl/*.asc
+/rtl/*.bin
+/rtl/*.json
+/rtl/*_post_pnr.v
+/rust-kernel/target/
+*.o

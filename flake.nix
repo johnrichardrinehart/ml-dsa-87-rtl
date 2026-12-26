@@ -14,9 +14,15 @@
       {
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [
+            cargo
             circt
             clang
+            icestorm
+            iverilog
             llvm
+            nextpnr
+            python3
+            rustc
             verilator
             yosys
           ];
