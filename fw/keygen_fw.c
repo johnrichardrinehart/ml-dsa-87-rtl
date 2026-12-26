@@ -1,6 +1,11 @@
 // Freestanding RV32IC firmware for ML-DSA-44/65/87, Ed25519, P-256, P-384, and P-521 keygen.
+// Supports build-time side-channel hardening via -DSC_HARDENED=1 (default 0).
 #include <stddef.h>
 #include <stdint.h>
+
+#ifndef SC_HARDENED
+#define SC_HARDENED 0
+#endif
 
 #ifdef HOST_TEST
 #include <stdio.h>
@@ -129,6 +134,25 @@ static AINLINE uint32_t alu_pop_word(void) {
 }
 #endif
 
+// Branchless all-ones or all-zeros mask barrier that prevents compiler branch conversion.
+static AINLINE uint32_t ct_mask_u32(uint32_t cond) {
+    uint32_t m = -(uint32_t)(cond != 0u);
+#ifndef HOST_TEST
+    __asm__ volatile("" : "+r"(m)); // NOLINT(portability-no-assembler)
+#endif
+    return m;
+}
+
+#if SC_HARDENED
+static NOINLINE void ct_select_words(uint32_t *dst, const uint32_t *src, uint32_t cond,
+                                     uint32_t n) {
+    uint32_t m = ct_mask_u32(cond);
+    for (uint32_t i = 0; i < n; i++) {
+        dst[i] ^= (dst[i] ^ src[i]) & m;
+    }
+}
+#endif
+
 static NOINLINE uint64_t rotl64(uint32_t l, uint32_t h, uint32_t amt) {
     if (amt & 32u) {
         uint32_t t = l;
@@ -145,18 +169,14 @@ static NOINLINE uint64_t rotl64(uint32_t l, uint32_t h, uint32_t amt) {
     return ((uint64_t)h << 32u) | (uint64_t)l;
 }
 
-// Signed Montgomery product (a * b * 2^-32) mod 8380417 via unsigned 32x32 MAC.
+// Branchless signed Montgomery product (a * b * 2^-32) mod 8380417 via unsigned 32x32 MAC.
 static NOINLINE int32_t alu_mont_mul_q(int32_t a, int32_t b) {
     alu_zero_acc();
     alu_set_a((uint32_t)a);
     alu_mac_u32((uint32_t)b);
     uint32_t plo = alu_pop_word(), phi = alu_pop_word();
-    if (a < 0) {
-        phi -= (uint32_t)b;
-    }
-    if (b < 0) {
-        phi -= (uint32_t)a;
-    }
+    phi -= (uint32_t)b & ct_mask_u32(a < 0);
+    phi -= (uint32_t)a & ct_mask_u32(b < 0);
     alu_zero_acc();
     alu_set_a(plo);
     alu_mac_u32(58728449u);
@@ -165,10 +185,7 @@ static NOINLINE int32_t alu_mont_mul_q(int32_t a, int32_t b) {
     alu_set_a((uint32_t)k);
     alu_mac_u32(8380417u);
     (void)alu_pop_word();
-    uint32_t km_hi = alu_pop_word();
-    if (k < 0) {
-        km_hi -= 8380417u;
-    }
+    uint32_t km_hi = alu_pop_word() - (8380417u & ct_mask_u32(k < 0));
     return (int32_t)(phi - km_hi);
 }
 
@@ -194,19 +211,23 @@ enum {
     R_P = 0,
     R_GX = 1,
     R_GY = 2,
-    R_R2 = 3,
-    R_X = 4,
-    R_Y = 5,
-    R_Z = 6,
-    R_T = 7,
-    R_BT = 8,
-    R_D2 = 9,
-    R_T0 = 10,
-    R_T1 = 11,
-    R_T2 = 12,
-    R_T3 = 13,
-    R_T4 = 14,
-    R_N = 15
+    R_GZ = 3,
+    R_GT = 4,
+    R_QX = 5,
+    R_QY = 6,
+    R_QZ = 7,
+    R_QT = 8,
+    R_BX = 9,
+    R_BY = 10,
+    R_BZ = 11,
+    R_BT = 12,
+    R_C = 13,
+    R_T0 = 14,
+    R_T1 = 15,
+    R_T2 = R_GT,
+    R_T3 = R_QT,
+    R_T4 = R_BT,
+    R_N = R_T1
 };
 
 // Shared workspace pinned to gp - 1024 for single-instruction gp-relative loads and stores.
@@ -244,15 +265,9 @@ register uint8_t *const gp_ptr __asm__("gp");
 #define ECC_R(idx) (&ws.ecc.R[(ptrdiff_t)(idx) * 17])
 
 static NOINLINE uint32_t mod5(uint32_t v) {
-    if (v >= 15u) {
-        v -= 15u;
-    }
-    if (v >= 10u) {
-        v -= 10u;
-    }
-    if (v >= 5u) {
-        v -= 5u;
-    }
+    v -= 15u & ct_mask_u32(v >= 15u);
+    v -= 10u & ct_mask_u32(v >= 10u);
+    v -= 5u & ct_mask_u32(v >= 5u);
     return v;
 }
 
@@ -372,12 +387,8 @@ static NOINLINE int32_t get_poly24(const uint8_t *p, uint32_t idx) {
 }
 
 static NOINLINE void set_poly24(uint8_t *p, uint32_t idx, int32_t v) {
-    if (v < 0) {
-        v += MLDSA_Q;
-    }
-    if (v >= MLDSA_Q) {
-        v -= MLDSA_Q;
-    }
+    v += (int32_t)((uint32_t)MLDSA_Q & ct_mask_u32(v < 0));
+    v -= (int32_t)((uint32_t)MLDSA_Q & ct_mask_u32(v >= MLDSA_Q));
     uint32_t uv = (uint32_t)v;
     uint32_t o = idx + (idx << 1u);
     p[o] = (uint8_t)uv;
@@ -547,16 +558,6 @@ mldsa_keygen(uint32_t algo) { // NOLINT(misc-use-internal-linkage)
     emit_t_rows(1);
 }
 
-static NOINLINE uint32_t big_cmp(const uint32_t *a, const uint32_t *b, uint32_t L) {
-    for (int i = (int)L - 1; i >= 0; i--) {
-        uint32_t ui = (uint32_t)i;
-        if (a[ui] != b[ui]) {
-            return (a[ui] > b[ui]) ? 2u : 0u;
-        }
-    }
-    return 1u;
-}
-
 static NOINLINE uint32_t big_is_zero(const uint32_t *a, uint32_t L) {
     uint32_t acc = 0;
     for (uint32_t i = 0; i < L; i++) {
@@ -586,15 +587,27 @@ static NOINLINE uint32_t big_add_sub(uint32_t *dst, const uint32_t *a, const uin
 }
 
 static NOINLINE void mod_add(uint32_t *dst, const uint32_t *a, const uint32_t *b, uint32_t L) {
-    if (big_add_sub(dst, a, b, L, 0) || big_cmp(dst, ECC_R(R_P), L) >= 1u) {
-        big_add_sub(dst, dst, ECC_R(R_P), L, 1);
+    uint32_t c = big_add_sub(dst, a, b, L, 0);
+    uint32_t b2 = big_add_sub(ws.ecc.prod, dst, ECC_R(R_P), L, 1);
+#if SC_HARDENED
+    ct_select_words(dst, ws.ecc.prod, c | (uint32_t)(b2 == 0u), L);
+#else
+    if (c || !b2) {
+        mem_copy(dst, ws.ecc.prod, L << 2u);
     }
+#endif
 }
 
 static NOINLINE void mod_sub(uint32_t *dst, const uint32_t *a, const uint32_t *b, uint32_t L) {
-    if (big_add_sub(dst, a, b, L, 1)) {
+    uint32_t brw = big_add_sub(dst, a, b, L, 1);
+#if SC_HARDENED
+    big_add_sub(ws.ecc.prod, dst, ECC_R(R_P), L, 0);
+    ct_select_words(dst, ws.ecc.prod, brw, L);
+#else
+    if (brw) {
         big_add_sub(dst, dst, ECC_R(R_P), L, 0);
     }
+#endif
 }
 
 static NOINLINE void big_mul_raw(uint32_t *out, const uint32_t *a, const uint32_t *b, uint32_t L) {
@@ -631,7 +644,11 @@ static NOINLINE void mont_mul(uint32_t *dst, const uint32_t *a, const uint32_t *
             T[i + j] = alu_pop_word();
         }
         uint32_t c = alu_pop_word();
+#if SC_HARDENED
+        for (uint32_t k = i + L; k < (L << 1u); k++) {
+#else
         for (uint32_t k = i + L; c && k < (L << 1u); k++) {
+#endif
             uint32_t s = T[k] + c;
             c = (s < c);
             T[k] = s;
@@ -639,9 +656,14 @@ static NOINLINE void mont_mul(uint32_t *dst, const uint32_t *a, const uint32_t *
         top_carry += c;
     }
     mem_copy(dst, T + L, L << 2u);
-    if (top_carry || big_cmp(dst, ECC_R(R_P), L) >= 1u) {
-        big_add_sub(dst, dst, ECC_R(R_P), L, 1);
+    uint32_t b2 = big_add_sub(T, dst, ECC_R(R_P), L, 1);
+#if SC_HARDENED
+    ct_select_words(dst, T, top_carry | (uint32_t)(b2 == 0u), L);
+#else
+    if (top_carry || !b2) {
+        mem_copy(dst, T, L << 2u);
     }
+#endif
 }
 
 // Inline barrier keeps (r << 4) + r as shift-add instead of __mulsi3 under -Oz.
@@ -659,24 +681,17 @@ static NOINLINE uint32_t test_bit(const uint32_t *a, int bit) {
 }
 
 static NOINLINE void mont_inv(uint32_t *dst, uint32_t L, uint32_t p0_inv) {
-    uint32_t *exp = ecc_reg(R_T2);
-    uint32_t *base = ecc_reg(R_T4);
+    uint32_t *base = ECC_R(R_BX);
     mem_copy(base, dst, L << 2u);
-    mem_zero(exp, L << 2u);
-    exp[0] = 2u;
-    big_add_sub(exp, ECC_R(R_P), exp, L, 1);
-
-    mem_zero(dst, L << 2u);
-    dst[0] = 1u;
-    mont_mul(dst, dst, ECC_R(R_R2), L, p0_inv);
-
+    mem_copy(dst, ECC_R(R_GZ), L << 2u);
+    uint32_t p0m2 = ECC_R(R_P)[0] - 2u;
     for (int bit = (int)(L << 5u) - 1; bit >= 0; bit--) {
         mont_mul(dst, dst, dst, L, p0_inv);
-        if (test_bit(exp, bit)) {
+        uint32_t eb = (bit < 32) ? ((p0m2 >> (uint32_t)bit) & 1u) : test_bit(ECC_R(R_P), bit);
+        if (eb) {
             mont_mul(dst, dst, base, L, p0_inv);
         }
     }
-    mem_zero(exp, L << 2u);
 }
 
 #define FOP(op, d, a, b)                                                                           \
@@ -711,111 +726,104 @@ static NOINLINE void run_fprog(const uint16_t *prog, uint32_t L, uint32_t p0_inv
 }
 
 static const uint16_t PROG_ED_INIT[] = {
-    F_MUL(R_GX, R_GX, R_R2), F_MUL(R_GY, R_GY, R_R2),
-    F_MUL(R_T0, R_T0, R_R2), F_INV(R_T0),
-    F_MUL(R_T1, R_T1, R_R2), F_MUL(R_T0, R_T0, R_T1),
-    F_SUB(R_D2, R_T2, R_T0), F_ADD(R_D2, R_D2, R_D2),
-    F_MUL(R_T, R_GX, R_GY),  F_ADD(R_BT, R_T, R_T2),
-    F_MUL(R_Z, R_Z, R_R2),   F_ADD(R_X, R_GX, R_T2),
-    F_ADD(R_Y, R_GY, R_T2),  F_END,
+    F_MUL(R_GX, R_GX, R_GZ),
+    F_MUL(R_GY, R_GY, R_GZ),
+    F_MUL(R_T0, R_T0, R_GZ),
+    F_MUL(R_T1, R_T1, R_GZ),
+    F_MUL(R_GZ, R_QZ, R_GZ),
+    F_INV(R_T0),
+    F_MUL(R_T0, R_T0, R_T1),
+    F_SUB(R_C, R_GT, R_T0),
+    F_ADD(R_C, R_C, R_C),
+    F_MUL(R_GT, R_GX, R_GY),
+    F_END,
 };
-static const uint16_t PROG_ED_DBL[] = {
-    F_SUB(R_T0, R_Y, R_X),
-    F_MUL(R_T0, R_T0, R_T0),
-    F_ADD(R_T1, R_Y, R_X),
-    F_MUL(R_T1, R_T1, R_T1),
-    F_MUL(R_T2, R_T, R_T),
-    F_MUL(R_T2, R_T2, R_D2),
-    F_MUL(R_T3, R_Z, R_Z),
-    F_ADD(R_T3, R_T3, R_T3),
-    F_SUB(R_T4, R_T1, R_T0),
+
+// Complete unified Twisted Edwards addition (HWCD08): handles P1 == P2, P1 == O, and P1 != P2.
+static const uint16_t PROG_ED_ADD[] = {
+    F_SUB(R_T0, R_QY, R_QX),
+    F_SUB(R_T1, R_BY, R_BX),
+    F_MUL(R_T0, R_T0, R_T1),
+    F_ADD(R_T1, R_QY, R_QX),
+    F_ADD(R_BX, R_BY, R_BX),
+    F_MUL(R_T1, R_T1, R_BX),
+    F_MUL(R_BX, R_QT, R_BT),
+    F_MUL(R_BX, R_BX, R_C),
+    F_MUL(R_BY, R_QZ, R_BZ),
+    F_ADD(R_BY, R_BY, R_BY),
+    F_SUB(R_BZ, R_T1, R_T0),
     F_ADD(R_T1, R_T1, R_T0),
-    F_SUB(R_T0, R_T3, R_T2),
-    F_ADD(R_T3, R_T3, R_T2),
-    F_MUL(R_X, R_T4, R_T0),
-    F_MUL(R_Y, R_T3, R_T1),
-    F_MUL(R_Z, R_T0, R_T3),
-    F_MUL(R_T, R_T4, R_T1),
+    F_SUB(R_T0, R_BY, R_BX),
+    F_ADD(R_BY, R_BY, R_BX),
+    F_MUL(R_QX, R_BZ, R_T0),
+    F_MUL(R_QY, R_BY, R_T1),
+    F_MUL(R_QZ, R_T0, R_BY),
+    F_MUL(R_QT, R_BZ, R_T1),
     F_END,
 };
-static const uint16_t PROG_ED_ADD_BASE[] = {
-    F_SUB(R_T0, R_Y, R_X),   F_SUB(R_T1, R_GY, R_GX), F_MUL(R_T0, R_T0, R_T1),
-    F_ADD(R_T1, R_Y, R_X),   F_ADD(R_T2, R_GY, R_GX), F_MUL(R_T1, R_T1, R_T2),
-    F_MUL(R_T2, R_T, R_BT),  F_MUL(R_T2, R_T2, R_D2), F_ADD(R_T3, R_Z, R_Z),
-    F_SUB(R_T4, R_T1, R_T0), F_ADD(R_T1, R_T1, R_T0), F_SUB(R_T0, R_T3, R_T2),
-    F_ADD(R_T3, R_T3, R_T2), F_MUL(R_X, R_T4, R_T0),  F_MUL(R_Y, R_T3, R_T1),
-    F_MUL(R_Z, R_T0, R_T3),  F_MUL(R_T, R_T4, R_T1),  F_END,
-};
-static const uint16_t PROG_ED_FIN[] = {
-    F_INV(R_Z),
-    F_MUL(R_X, R_X, R_Z),
-    F_MUL(R_Y, R_Y, R_Z),
-    F_MUL(R_X, R_X, R_T1),
-    F_MUL(R_Y, R_Y, R_T1),
-    F_END,
-};
+
+// Computes G in Montgomery domain and derives curve constant b = GY^2 - GX*(GX^2 - 3) mod p.
 static const uint16_t PROG_W_INIT[] = {
-    F_MUL(R_GX, R_GX, R_R2), F_MUL(R_GY, R_GY, R_R2), F_MUL(R_Z, R_Z, R_R2),
-    F_ADD(R_X, R_GX, R_T2),  F_ADD(R_Y, R_GY, R_T2),  F_END,
-};
-static const uint16_t PROG_W_DBL[] = {
-    F_MUL(R_T0, R_Z, R_Z),
-    F_SUB(R_T1, R_X, R_T0),
-    F_ADD(R_T2, R_X, R_T0),
-    F_MUL(R_T1, R_T1, R_T2),
-    F_ADD(R_T2, R_T1, R_T1),
-    F_ADD(R_T1, R_T2, R_T1),
-    F_MUL(R_T2, R_Y, R_Y),
-    F_MUL(R_T3, R_X, R_T2),
-    F_ADD(R_T3, R_T3, R_T3),
-    F_ADD(R_T3, R_T3, R_T3),
-    F_MUL(R_Z, R_Y, R_Z),
-    F_ADD(R_Z, R_Z, R_Z),
-    F_MUL(R_X, R_T1, R_T1),
-    F_SUB(R_X, R_X, R_T3),
-    F_SUB(R_X, R_X, R_T3),
-    F_MUL(R_T2, R_T2, R_T2),
-    F_ADD(R_T2, R_T2, R_T2),
-    F_ADD(R_T2, R_T2, R_T2),
-    F_ADD(R_T2, R_T2, R_T2),
-    F_SUB(R_T3, R_T3, R_X),
-    F_MUL(R_Y, R_T1, R_T3),
-    F_SUB(R_Y, R_Y, R_T2),
+    F_MUL(R_GX, R_GX, R_GZ),
+    F_MUL(R_GY, R_GY, R_GZ),
+    F_MUL(R_GZ, R_QZ, R_GZ),
+    F_MUL(R_T0, R_GX, R_GX),
+    F_ADD(R_T1, R_GZ, R_GZ),
+    F_ADD(R_T1, R_T1, R_GZ),
+    F_SUB(R_T0, R_T0, R_T1),
+    F_MUL(R_T0, R_T0, R_GX),
+    F_MUL(R_C, R_GY, R_GY),
+    F_SUB(R_C, R_C, R_T0),
     F_END,
 };
-static const uint16_t PROG_W_ADD_BASE[] = {
-    F_MUL(R_T0, R_Z, R_Z),
-    F_MUL(R_T1, R_GX, R_T0),
-    F_MUL(R_T0, R_T0, R_Z),
-    F_MUL(R_T2, R_GY, R_T0),
-    F_SUB(R_T1, R_T1, R_X),
-    F_SUB(R_T2, R_T2, R_Y),
-    F_MUL(R_Z, R_Z, R_T1),
-    F_MUL(R_T3, R_T1, R_T1),
-    F_MUL(R_T1, R_T3, R_T1),
-    F_MUL(R_T3, R_X, R_T3),
-    F_MUL(R_X, R_T2, R_T2),
-    F_SUB(R_X, R_X, R_T1),
-    F_SUB(R_X, R_X, R_T3),
-    F_SUB(R_X, R_X, R_T3),
-    F_SUB(R_T3, R_T3, R_X),
-    F_MUL(R_T2, R_T2, R_T3),
-    F_MUL(R_T1, R_Y, R_T1),
-    F_SUB(R_Y, R_T2, R_T1),
-    F_END,
+
+// Complete unified short-Weierstrass addition for a = -3 (Renes-Costello-Batina 2016).
+static const uint16_t PROG_W_ADD[] = {
+    F_MUL(R_T0, R_QX, R_BX), F_MUL(R_T1, R_QY, R_BY),
+    F_MUL(R_T2, R_QZ, R_BZ), F_ADD(R_T3, R_QX, R_QY),
+    F_ADD(R_T4, R_BX, R_BY), F_MUL(R_T3, R_T3, R_T4),
+    F_ADD(R_T4, R_T0, R_T1), F_SUB(R_T3, R_T3, R_T4),
+    F_ADD(R_T4, R_QY, R_QZ), F_ADD(R_BY, R_BY, R_BZ),
+    F_MUL(R_T4, R_T4, R_BY), F_ADD(R_BY, R_T1, R_T2),
+    F_SUB(R_T4, R_T4, R_BY), F_ADD(R_QX, R_QX, R_QZ),
+    F_ADD(R_BX, R_BX, R_BZ), F_MUL(R_QX, R_QX, R_BX),
+    F_ADD(R_BX, R_T0, R_T2), F_SUB(R_QX, R_QX, R_BX),
+    F_MUL(R_BY, R_C, R_T2),  F_SUB(R_BY, R_QX, R_BY),
+    F_ADD(R_BZ, R_BY, R_BY), F_ADD(R_BY, R_BY, R_BZ),
+    F_ADD(R_QZ, R_T1, R_BY), F_SUB(R_T1, R_T1, R_BY),
+    F_MUL(R_QY, R_C, R_QX),  F_SUB(R_QY, R_QY, R_T0),
+    F_ADD(R_BX, R_T2, R_T2), F_ADD(R_BX, R_BX, R_T2),
+    F_SUB(R_QY, R_QY, R_BX), F_ADD(R_BX, R_QY, R_QY),
+    F_ADD(R_QY, R_QY, R_BX), F_SUB(R_T0, R_T0, R_T2),
+    F_ADD(R_BX, R_T0, R_T0), F_ADD(R_T0, R_T0, R_BX),
+    F_MUL(R_QX, R_T3, R_QZ), F_MUL(R_BX, R_T4, R_QY),
+    F_SUB(R_QX, R_QX, R_BX), F_MUL(R_QY, R_T0, R_QY),
+    F_MUL(R_BX, R_T1, R_QZ), F_ADD(R_QY, R_QY, R_BX),
+    F_MUL(R_QZ, R_T4, R_T1), F_MUL(R_BX, R_T3, R_T0),
+    F_ADD(R_QZ, R_QZ, R_BX), F_END,
 };
-static const uint16_t PROG_W_FIN[] = {
-    F_INV(R_Z),
-    F_MUL(R_T0, R_Z, R_Z),
-    F_MUL(R_X, R_X, R_T0),
-    F_MUL(R_T0, R_T0, R_Z),
-    F_MUL(R_Y, R_Y, R_T0),
-    F_MUL(R_X, R_X, R_T1),
-    F_MUL(R_Y, R_Y, R_T1),
+
+static const uint16_t PROG_FIN[] = {
+    F_INV(R_QZ),
+    F_MUL(R_QX, R_QX, R_QZ),
+    F_MUL(R_QY, R_QY, R_QZ),
+    F_MUL(R_QX, R_QX, R_T1),
+    F_MUL(R_QY, R_QY, R_T1),
     F_END,
 };
 
 static const uint8_t SMALL_PRIMES[8] = {2, 3, 5, 7, 11, 13, 17, 19};
+static const uint32_t SIGMA_SPEC[4] = {0x01070801u, 0x01063d13u, 0x0029120eu, 0x0027221cu};
+
+static NOINLINE void big_from_be(uint32_t *dst, const uint8_t *be, uint32_t blen, uint32_t L) {
+    mem_zero(dst, L << 2u);
+    for (int j = (int)blen - 1; j >= 0; j--) {
+        uint32_t uj = (uint32_t)j;
+        uint32_t b = be ? *be++ // NOLINT(clang-analyzer-optin.core.FixedAddressDereference)
+                        : sponge_squeeze_byte(&ws.work_sp);
+        dst[uj >> 2u] |= b << ((uj & 3u) << 3u);
+    }
+}
 
 // Derives SHA-512 IV and round constants on the fly from integer square and cube roots.
 static NOINLINE void sha512_next_root(uint32_t deg, uint32_t dst[2]) {
@@ -862,7 +870,7 @@ static NOINLINE void sha512_next_root(uint32_t deg, uint32_t dst[2]) {
             big_mul_raw(pw, sq, x, 5u);
             val_ptr = pw;
         }
-        if (big_cmp(val_ptr, target, (deg << 1u) + 1u) == 2u) {
+        if (big_add_sub(ECC_R(3), target, val_ptr, (deg << 1u) + 1u, 1)) {
             x[ub >> 5u] &= ~(1u << (ub & 31u));
         }
     }
@@ -876,7 +884,8 @@ static NOINLINE void add64(uint32_t *dst, const uint32_t *src) {
     dst[1] = nlo;
 }
 
-static NOINLINE void add_sigma(uint32_t *acc, const uint32_t *x, uint32_t spec) {
+static NOINLINE void add_sigma(uint32_t *acc, const uint32_t *x, uint32_t spec_idx) {
+    uint32_t spec = SIGMA_SPEC[spec_idx];
     uint32_t th = 0, tl = 0;
     for (uint32_t k = 0; k < 3u; k++) {
         uint32_t r = spec & 63u;
@@ -898,6 +907,14 @@ static NOINLINE void add_sigma(uint32_t *acc, const uint32_t *x, uint32_t spec) 
     add64(acc, &ws.kc[6]);
 }
 
+static NOINLINE void sha512_add_iv(uint32_t *S) {
+    ws.kc[8] = 1u;
+    for (uint32_t i = 0; i < 16u; i += 2u) {
+        sha512_next_root(2u, &ws.kc[0]);
+        add64(&S[i], &ws.kc[0]);
+    }
+}
+
 static NOINLINE void sha512_seed32(uint8_t *out_32) {
     mem_zero(&ws.ecc, sizeof(ws.ecc));
     uint32_t *W = ECC_R(0);
@@ -906,15 +923,11 @@ static NOINLINE void sha512_seed32(uint8_t *out_32) {
     uint32_t *t2 = &ws.kc[2];
     uint32_t *fn = &ws.kc[4];
 
-    ws.kc[8] = 1u;
-    for (uint32_t i = 0; i < 8u; i++) {
-        sha512_next_root(2u, &S[i << 1u]);
-    }
+    sha512_add_iv(S);
 
     const uint8_t *sd = seed_ptr();
-    for (uint32_t i = 0; i < 32u; i++) {
-        uint32_t sb = sd[i]; // NOLINT(clang-analyzer-optin.core.FixedAddressDereference)
-        W[i >> 2u] |= sb << ((~i & 3u) << 3u);
+    for (uint32_t i = 0; i < 8u; i++) {
+        big_from_be(&W[i], sd + (i << 2u), 4u, 1u);
     }
     W[8] = 0x80000000u;
     W[31] = 256u;
@@ -924,19 +937,19 @@ static NOINLINE void sha512_seed32(uint8_t *out_32) {
         uint32_t *wi = &W[(i & 15u) << 1u];
         if (i >= 16u) {
             add64(wi, &W[((i - 7u) & 15u) << 1u]);
-            add_sigma(wi, &W[((i - 15u) & 15u) << 1u], 0x01070801u);
-            add_sigma(wi, &W[((i - 2u) & 15u) << 1u], 0x01063d13u);
+            add_sigma(wi, &W[((i - 15u) & 15u) << 1u], 0u);
+            add_sigma(wi, &W[((i - 2u) & 15u) << 1u], 1u);
         }
         sha512_next_root(3u, t1);
         add64(t1, &S[14]);
         add64(t1, wi);
-        add_sigma(t1, &S[8], 0x0029120eu);
+        add_sigma(t1, &S[8], 2u);
         for (uint32_t w = 0; w < 2u; w++) {
             fn[w] = S[12u + w] ^ (S[8u + w] & (S[10u + w] ^ S[12u + w]));
             t2[w] = (S[w] & (S[2u + w] | S[4u + w])) | (S[2u + w] & S[4u + w]);
         }
         add64(t1, fn);
-        add_sigma(t2, &S[0], 0x0027221cu);
+        add_sigma(t2, &S[0], 3u);
 
 #pragma clang loop unroll(disable)
         for (int k = 15; k >= 2; k--) {
@@ -946,11 +959,7 @@ static NOINLINE void sha512_seed32(uint8_t *out_32) {
         mem_copy(S, t1, 8u);
         add64(S, t2);
     }
-    ws.kc[8] = 1u;
-    for (uint32_t i = 0; i < 16u; i += 2u) {
-        sha512_next_root(2u, t1);
-        add64(&S[i], t1);
-    }
+    sha512_add_iv(S);
     for (uint32_t i = 0; i < 32u; i++) {
         out_32[i] = (uint8_t)(S[i >> 2u] >> ((~i & 3u) << 3u));
     }
@@ -994,14 +1003,10 @@ static const uint8_t ALL_G_BE[324] = {
     0x9f, 0xd1, 0x66, 0x50,
 };
 
-static NOINLINE void big_from_be(uint32_t *dst, const uint8_t *be, uint32_t blen, uint32_t L) {
-    mem_zero(dst, L << 2u);
-    for (int j = (int)blen - 1; j >= 0; j--) {
-        uint32_t uj = (uint32_t)j;
-        uint32_t b = be ? *be++ // NOLINT(clang-analyzer-optin.core.FixedAddressDereference)
-                        : sponge_squeeze_byte(&ws.work_sp);
-        dst[uj >> 2u] |= b << ((uj & 3u) << 3u);
-    }
+static NOINLINE void fprog_point_add(const uint32_t *src, const uint16_t *p_add, uint32_t L,
+                                     uint32_t p0_inv) {
+    mem_copy(ECC_R(R_BX), src, sizeof(uint32_t) * 4u * 17u);
+    run_fprog(p_add, L, p0_inv);
 }
 
 static NOINLINE void emit_big_be(const uint32_t *src, uint32_t blen) {
@@ -1012,7 +1017,6 @@ static NOINLINE void emit_big_be(const uint32_t *src, uint32_t blen) {
 }
 
 // Unified ECC key generation for Ed25519 (3), P-256 (4), P-384 (5), and P-521 (6).
-// Starts scalar multiplication at the top set bit of d so 1 <= m <= n - 2 before each double.
 __attribute__((used, noinline)) void
 ecc_keygen_fw(uint32_t algo) { // NOLINT(misc-use-internal-linkage)
     const uint8_t *m = ALL_META[algo - 3u];
@@ -1063,48 +1067,67 @@ ecc_keygen_fw(uint32_t algo) { // NOLINT(misc-use-internal-linkage)
                                        ((i < 16u) ? (ws.ecc.d_scal[i + 1u] << 25u) : 0u);
                 }
             }
-            if (!big_is_zero(ws.ecc.d_scal, L) && big_cmp(ws.ecc.d_scal, N, L) == 0u) {
+            if (!big_is_zero(ws.ecc.d_scal, L) &&
+                big_add_sub(ws.ecc.prod, ws.ecc.d_scal, N, L, 1)) {
                 break;
             }
         }
     }
     big_from_be(ECC_R(R_GX), g_be, blen, L);
 
-    ECC_R(R_R2)[0] = 1u;
-    ECC_R(R_Z)[0] = 1u;
+    // Compute R^2 mod p in R_GZ, then initialize G and curve constant in Montgomery domain.
+    ECC_R(R_GZ)[0] = 1u;
+    ECC_R(R_QZ)[0] = 1u;
     for (uint32_t i = 0; i < (L << 6u); i++) {
-        mod_add(ECC_R(R_R2), ECC_R(R_R2), ECC_R(R_R2), L);
+        mod_add(ECC_R(R_GZ), ECC_R(R_GZ), ECC_R(R_GZ), L);
     }
     run_fprog((algo == 3u) ? PROG_ED_INIT : PROG_W_INIT, L, p0_inv);
 
+    const uint16_t *p_add = (algo == 3u) ? PROG_ED_ADD : PROG_W_ADD;
+#if SC_HARDENED
+    // Coron projective Z-blinding: 1 <= r < p with 239..511 bits of blinding entropy.
+    sponge_init_absorb(136u, seed_ptr(), 32u, (uint8_t)(0x80u | algo), -1);
+    mem_zero(ECC_R(R_QX), sizeof(uint32_t) * 4u * 17u);
+    big_from_be(ECC_R(R_QY), 0, blen - 2u, L);
+    ECC_R(R_QY)[0] |= 1u;
+    if (algo == 3u) {
+        mem_copy(ECC_R(R_QZ), ECC_R(R_QY), 32u);
+    }
+
+    uint32_t *q_save = ws.kc;
+    for (; bit >= 0; bit--) {
+        fprog_point_add(ECC_R(R_QX), p_add, L, p0_inv);
+        mem_copy(q_save, ECC_R(R_QX), sizeof(uint32_t) * 59u);
+        fprog_point_add(ECC_R(R_GX), p_add, L, p0_inv);
+        ct_select_words(ECC_R(R_QX), q_save, !test_bit(ws.ecc.d_scal, bit), 59u);
+    }
+#else
     while (bit > 0 && !test_bit(ws.ecc.d_scal, bit)) {
         bit--;
     }
-    const uint16_t *p_dbl = (algo == 3u) ? PROG_ED_DBL : PROG_W_DBL;
-    const uint16_t *p_add = (algo == 3u) ? PROG_ED_ADD_BASE : PROG_W_ADD_BASE;
+    mem_copy(ECC_R(R_QX), ECC_R(R_GX), sizeof(uint32_t) * 4u * 17u);
     for (bit--; bit >= 0; bit--) {
-        run_fprog(p_dbl, L, p0_inv);
+        fprog_point_add(ECC_R(R_QX), p_add, L, p0_inv);
         if (test_bit(ws.ecc.d_scal, bit)) {
-            run_fprog(p_add, L, p0_inv);
+            fprog_point_add(ECC_R(R_GX), p_add, L, p0_inv);
         }
     }
+#endif
 
     mem_zero(ECC_R(R_T1), L << 2u);
     ECC_R(R_T1)[0] = 1u;
-    run_fprog((algo == 3u) ? PROG_ED_FIN : PROG_W_FIN, L, p0_inv);
+    run_fprog(PROG_FIN, L, p0_inv);
 
     if (algo == 3u) {
-        uint8_t *yp = (uint8_t *)ECC_R(R_Y);
-        if (ECC_R(R_X)[0] & 1u) {
-            yp[31] |= 0x80u;
-        }
+        uint8_t *yp = (uint8_t *)ECC_R(R_QY);
+        yp[31] |= (uint8_t)((ECC_R(R_QX)[0] & 1u) << 7u);
         emit_buf(yp, 32u);
         emit_buf(seed_ptr(), 32u);
         emit_buf(yp, 32u);
     } else {
         mmio_emit_byte(0x04u);
-        emit_big_be(ECC_R(R_X), blen);
-        emit_big_be(ECC_R(R_Y), blen);
+        emit_big_be(ECC_R(R_QX), blen);
+        emit_big_be(ECC_R(R_QY), blen);
         emit_big_be(ws.ecc.d_scal, blen);
     }
 }
@@ -1200,7 +1223,7 @@ __asm__( // NOLINT(portability-no-assembler)
 // NOLINTNEXTLINE(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,misc-use-internal-linkage)
 __attribute__((section(".text.entry"), naked)) void _start(void) {
     __asm__ volatile( // NOLINT(portability-no-assembler)
-        "li gp, 0x69c\n"
+        "li gp, 0x680\n"
         "li sp, %0\n"
         "j fw_entry\n"
         :
@@ -1226,7 +1249,7 @@ int main(void) {
     for (int i = 0; i < 32; i++) {
         hw_seed[i] = (uint8_t)(0x42 + i * 17);
     }
-    printf("sizeof(ws) = %zu bytes\n", sizeof(ws));
+    printf("SC_HARDENED=%d sizeof(ws) = %zu bytes\n", SC_HARDENED, sizeof(ws));
     for (uint32_t a = 0; a < 7u; a++) {
         hw_out_len = 0;
         hw_done = 0;

@@ -167,7 +167,11 @@ def align_up(v: int, a: int) -> int:
 
 
 def link_and_relax(
-    elf_bytes: bytes, mem_top: int, seed_in_regs: bool = False, fixed_ws_size: int = 0
+    elf_bytes: bytes,
+    mem_top: int,
+    seed_in_regs: bool = False,
+    fixed_ws_size: int = 0,
+    ws_base: int = 0x0280,
 ):
     shdrs, syms, relas = parse_elf32(elf_bytes)
 
@@ -297,12 +301,12 @@ def link_and_relax(
                 fixed_ws_size
                 and (s["flags"] & 0x4)
                 and s["name"] != ".text.entry"
-                and vma < 0x029C + fixed_ws_size
+                and vma < ws_base + fixed_ws_size
             ):
-                assert vma <= 0x029C, (
-                    f".entry + .rodata overflowed 0x029c (got 0x{vma:x})"
+                assert vma <= ws_base, (
+                    f".entry + .rodata overflowed 0x{ws_base:x} (got 0x{vma:x})"
                 )
-                vma = 0x029C + fixed_ws_size
+                vma = ws_base + fixed_ws_size
             sec_base[sec_idx] = vma
             vma += sec_relaxed_size[sec_idx]
             if s["type"] != SHT_NOBITS:
@@ -930,13 +934,14 @@ def main():
     ap.add_argument("--pad-to-mem-top", action="store_true")
     ap.add_argument("--seed-in-regs", action="store_true")
     ap.add_argument("--fixed-ws-size", type=lambda x: int(x, 0), default=0)
+    ap.add_argument("--ws-base", type=lambda x: int(x, 0), default=0x0280)
     ap.add_argument("--verify-algo", type=int, default=None)
     ap.add_argument("--golden", type=str, default=None)
     args = ap.parse_args()
 
     with open(args.input_elf, "rb") as f:
         rom, stats = link_and_relax(
-            f.read(), args.mem_top, args.seed_in_regs, args.fixed_ws_size
+            f.read(), args.mem_top, args.seed_in_regs, args.fixed_ws_size, args.ws_base
         )
 
     print(
