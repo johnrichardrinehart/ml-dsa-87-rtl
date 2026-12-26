@@ -1,7 +1,7 @@
-[formatter.c]
+[formatter.c-cpp]
 command = "clang-format"
 options = ["-i"]
-includes = ["*.c"]
+includes = ["*.c", "*.cpp"]
 
 [formatter.markdown]
 command = "dprint-md"
@@ -21,7 +21,18 @@ command = "rustfmt"
 options = ["--edition", "2021"]
 includes = ["*.rs"]
 
+[formatter.shell]
+command = "shfmt"
+options = ["-i", "2", "-ci", "-w"]
+includes = ["*.sh"]
+
 [formatter.toml]
 command = "taplo"
 options = ["fmt"]
 includes = ["*.toml"]
+
+[formatter.verilog]
+command = "verible-verilog-format"
+options = ["--inplace"]
+includes = ["rtl/*.sv"]
+excludes = ["rtl/*_circt.sv"]

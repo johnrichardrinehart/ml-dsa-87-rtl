@@ -39,7 +39,9 @@
             pkgs.nixfmt
             pkgs.ruff
             pkgs.rustfmt
+            pkgs.shfmt
             pkgs.taplo
+            pkgs.verible
           ];
           text = ''
             exec ${pkgs.treefmt}/bin/treefmt "$@"
@@ -66,6 +68,7 @@
             '';
 
         cWarnFlags = "-Werror -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wstrict-prototypes -Wundef -Wvla -fno-strict-overflow";
+        cxxWarnFlags = "-std=c++17 -Werror -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wundef";
         tidyChecks = "bugprone-*,cert-*,clang-analyzer-*,misc-*,performance-*,portability-*,-bugprone-easily-swappable-parameters,-misc-no-recursion,-cert-err34-c";
 
         lintCheck = pkgs.stdenv.mkDerivation {
@@ -73,15 +76,20 @@
           src = self;
           hardeningDisable = [ "all" ];
           nativeBuildInputs = [
-            pkgs.clang
+            pkgs.circt
             pkgs.clang-tools
+            pkgs.clang
             pkgs.deadnix
             pkgs.llvm
             pkgs.python3
             pkgs.ruff
+            pkgs.shellcheck
             pkgs.statix
             pkgs.taplo
             pkgs.typos
+            pkgs.verible
+            pkgs.verilator
+            pkgs.yosys
           ];
           buildPhase = ''
             runHook preBuild
@@ -104,6 +112,23 @@
               ruff check --select E,F,W,B,I,UP,SIM,C4,PIE,RUF,S --ignore E501,S101 "''${py_files[@]}"
               python3 -m py_compile "''${py_files[@]}"
             fi
+
+            sh_files=( scripts/*.sh )
+            if (( ''${#sh_files[@]} > 0 )); then
+              shellcheck "''${sh_files[@]}"
+            fi
+
+            pcf_files=( rtl/*.pcf )
+            for pcf in "''${pcf_files[@]}"; do
+              if grep -Pq '\t|[ \t]+$' "$pcf"; then
+                echo "Tab or trailing whitespace in $pcf" >&2
+                exit 1
+              fi
+              if grep -Evq '^(#|$|set_io )' "$pcf"; then
+                echo "Unexpected PCF directive in $pcf" >&2
+                exit 1
+              fi
+            done
 
             if [[ -f fw/keygen_fw.c ]]; then
               c_modes=( "" )
@@ -133,6 +158,101 @@
                 ${pkgs.clang-tools}/bin/clang-tidy --warnings-as-errors='*' -checks='${tidyChecks}' \
                   fw/keygen_fw.c -- -DHOST_TEST ${cWarnFlags} $cm
               done
+            fi
+
+            if [[ -f rtl/crypto_alu.mlir && -f rtl/pqc_ecc_ice40.sv ]]; then
+              for mlir in rtl/*.mlir; do
+                if grep -Pq '\t|[ \t]+$' "$mlir"; then
+                  echo "Tab or trailing whitespace in $mlir" >&2
+                  exit 1
+                fi
+              done
+              circt-opt rtl/crypto_alu.mlir \
+                --verify-diagnostics \
+                --lower-seq-to-sv \
+                --hw-cleanup \
+                --test-apply-lowering-options="options=disallowLocalVariables" \
+                --prettify-verilog \
+                --export-verilog -o /dev/null > "$TMP_LINT/crypto_alu.sv"
+
+              sv_gen=( "$TMP_LINT/crypto_alu.sv" )
+              if [[ -f rtl/pqc_ecc_core.mlir ]]; then
+                circt-opt rtl/pqc_ecc_core.mlir \
+                  --verify-diagnostics \
+                  --lower-seq-to-sv \
+                  --hw-cleanup \
+                  --test-apply-lowering-options="options=disallowLocalVariables" \
+                  --prettify-verilog \
+                  --export-verilog -o /dev/null > "$TMP_LINT/pqc_ecc_circt_core.sv"
+                sv_gen+=( "$TMP_LINT/pqc_ecc_circt_core.sv" )
+              fi
+
+              sv_hand=()
+              for sv in rtl/*.sv; do
+                if [[ "$sv" != *_circt.sv ]]; then
+                  sv_hand+=( "$sv" )
+                fi
+              done
+              verible-verilog-lint --rules_config=.rules.verible_lint "''${sv_hand[@]}"
+
+              if grep -q "USE_RV32" rtl/pqc_ecc_ice40.sv; then
+                for vflags in \
+                  "-GUSE_RV32=0 -GMEM_WORDS=1024 -GUCODE_WORDS=1536 -GHARDEN_MASK=0" \
+                  "-GUSE_RV32=0 -GMEM_WORDS=1024 -GUCODE_WORDS=1792 -GHARDEN_MASK=127" \
+                  "-GUSE_RV32=1 -GMEM_WORDS=2048 -GHARDEN_MASK=0" \
+                  "-GUSE_RV32=1 -GMEM_WORDS=2560 -GHARDEN_MASK=127"; do
+                  # shellcheck disable=SC2086
+                  verilator --lint-only -Wall --top-module pqc_ecc_ice40 $vflags \
+                    "''${sv_gen[@]}" rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv
+                done
+                yosys -q -p \
+                  "read_verilog -lib +/ice40/cells_sim.v; \
+                   read_verilog -sv -DSYNTHESIS ''${sv_gen[*]} rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv; \
+                   chparam -set USE_RV32 0 -set HARDEN_MASK 127 pqc_ecc_ice40; \
+                   hierarchy -check -top pqc_ecc_ice40; proc; check -assert; scc -expect 0"
+                yosys -q -p \
+                  "read_verilog -lib +/ice40/cells_sim.v; \
+                   read_verilog -sv -DSYNTHESIS ''${sv_gen[*]} rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv; \
+                   chparam -set USE_RV32 1 -set MEM_WORDS 2048 -set HARDEN_MASK 127 pqc_ecc_ice40; \
+                   hierarchy -check -top pqc_ecc_ice40; proc; check -assert; scc -expect 0"
+              elif grep -q "SC_HARDENED" rtl/pqc_ecc_ice40.sv; then
+                for sc in "1'b0" "1'b1"; do
+                  verilator --lint-only -Wall --top-module pqc_ecc_ice40 -GSC_HARDENED="$sc" \
+                    "''${sv_gen[@]}" rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv
+                done
+                yosys -q -p \
+                  "read_verilog -lib +/ice40/cells_sim.v; \
+                   read_verilog -sv -DSYNTHESIS ''${sv_gen[*]} rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv; \
+                   chparam -set SC_HARDENED 1 pqc_ecc_ice40; \
+                   hierarchy -check -top pqc_ecc_ice40; proc; check -assert; scc -expect 0"
+              else
+                verilator --lint-only -Wall --top-module pqc_ecc_ice40 \
+                  "''${sv_gen[@]}" rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv
+                yosys -q -p \
+                  "read_verilog -lib +/ice40/cells_sim.v; \
+                   read_verilog -sv -DSYNTHESIS ''${sv_gen[*]} rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv; \
+                   hierarchy -check -top pqc_ecc_ice40; proc; check -assert; scc -expect 0"
+              fi
+
+              if [[ -f rtl/sim_main.cpp ]]; then
+                verilator --cc --top-module pqc_ecc_ice40 --Mdir "$TMP_LINT/vobj" \
+                  "''${sv_gen[@]}" rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv
+                VROOT="$(verilator --getenv VERILATOR_ROOT)"
+                cxx_modes=( "" "-DPOST_PNR" )
+                if grep -q "SIM_CPU_FREE" rtl/sim_main.cpp; then
+                  cxx_modes+=( "-DSIM_CPU_FREE" )
+                fi
+                for cxm in "''${cxx_modes[@]}"; do
+                  # shellcheck disable=SC2086
+                  clang++ -c ${cxxWarnFlags} $cxm \
+                    -I"$VROOT/include" -I"$VROOT/include/vltstd" -I"$TMP_LINT/vobj" \
+                    rtl/sim_main.cpp -o "$TMP_LINT/sim_main.o"
+                  # shellcheck disable=SC2086
+                  ${pkgs.clang-tools}/bin/clang-tidy --warnings-as-errors='*' -checks='${tidyChecks}' \
+                    rtl/sim_main.cpp -- ${cxxWarnFlags} $cxm \
+                    -isystem "$VROOT/include" -isystem "$VROOT/include/vltstd" -isystem "$TMP_LINT/vobj"
+                done
+              fi
             fi
             runHook postBuild
           '';
@@ -204,10 +324,13 @@
             pkgs.ruff
             pkgs.rustc
             pkgs.rustfmt
+            pkgs.shellcheck
+            pkgs.shfmt
             pkgs.statix
             pkgs.taplo
             treefmtBin
             pkgs.typos
+            pkgs.verible
             pkgs.verilator
             pkgs.yosys
           ];
