@@ -1,0 +1,26 @@
+# Board-specific pin constraints for UPduino v3.1 (Lattice iCE40UP5K-SG48)
+set_io clk          20
+set_io rst          21
+set_io start        23
+set_io algo_sel[0]  25
+set_io algo_sel[1]  26
+set_io algo_sel[2]  27
+set_io seed_we      28
+set_io seed_byte[0] 31
+set_io seed_byte[1] 32
+set_io seed_byte[2] 34
+set_io seed_byte[3] 35
+set_io seed_byte[4] 36
+set_io seed_byte[5] 37
+set_io seed_byte[6] 38
+set_io seed_byte[7] 42
+set_io key_byte[0]  43
+set_io key_byte[1]  44
+set_io key_byte[2]  45
+set_io key_byte[3]  46
+set_io key_byte[4]  47
+set_io key_byte[5]  48
+set_io key_byte[6]  2
+set_io key_byte[7]  3
+set_io key_valid    4
+set_io done         6
