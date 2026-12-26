@@ -1,0 +1,9 @@
+[files]
+extend-exclude = ["*.hex"]
+
+[default.extend-identifiers]
+ElfRela = "ElfRela"
+SHT_RELA = "SHT_RELA"
+
+[default.extend-words]
+optin = "optin"

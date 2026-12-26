@@ -1,0 +1,6 @@
+{
+  "markdown": {
+    "lineWidth": 100
+  },
+  "includes": ["**/*.md"]
+}
