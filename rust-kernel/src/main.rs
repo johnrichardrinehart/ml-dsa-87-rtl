@@ -772,6 +772,394 @@ fn self_test_kats() {
     );
 }
 
+fn read_hex_file(path: &Path) -> Vec<u8> {
+    fs::read_to_string(path)
+        .unwrap()
+        .split_whitespace()
+        .map(|tok| u8::from_str_radix(tok, 16).unwrap())
+        .collect()
+}
+
+const MLDSA_Q: i64 = 8_380_417;
+
+fn unpack_bits(bytes: &[u8], width: usize, count: usize) -> Vec<u32> {
+    let mut out = Vec::with_capacity(count);
+    let mut bit_pos = 0usize;
+    for _ in 0..count {
+        let mut val = 0u32;
+        for b in 0..width {
+            let idx = bit_pos + b;
+            let bit = (bytes[idx / 8] >> (idx % 8)) & 1;
+            val |= u32::from(bit) << b;
+        }
+        bit_pos += width;
+        out.push(val);
+    }
+    out
+}
+
+fn fips204_ntt(poly: &mut [i64; 256]) {
+    let mut step_m = 0u8;
+    let mut len = 128usize;
+    while len >= 1 {
+        for start in (0..256).step_by(2 * len) {
+            step_m += 1;
+            let rev = step_m.reverse_bits();
+            let mut zeta = 1i64;
+            let mut base = 1753i64;
+            let mut exp = rev;
+            while exp > 0 {
+                if (exp & 1) != 0 {
+                    zeta = (zeta * base).rem_euclid(MLDSA_Q);
+                }
+                base = (base * base).rem_euclid(MLDSA_Q);
+                exp >>= 1;
+            }
+            for j in start..(start + len) {
+                let term = (zeta * poly[j + len]).rem_euclid(MLDSA_Q);
+                poly[j + len] = (poly[j] - term).rem_euclid(MLDSA_Q);
+                poly[j] = (poly[j] + term).rem_euclid(MLDSA_Q);
+            }
+        }
+        len >>= 1;
+    }
+}
+
+fn expand_a_ntt(rho: &[u8], row: u8, col: u8) -> [i64; 256] {
+    let mut seed = [0u8; 34];
+    seed[..32].copy_from_slice(rho);
+    seed[32] = col;
+    seed[33] = row;
+    let mut xof = ShakeXof::new(168, &seed);
+    let mut out = [0i64; 256];
+    let mut idx = 0usize;
+    let mut buf = [0u8; 3];
+    while idx < 256 {
+        xof.squeeze(&mut buf);
+        let cand = i64::from(buf[0]) | (i64::from(buf[1]) << 8) | (i64::from(buf[2] & 0x7f) << 16);
+        if cand < MLDSA_Q {
+            out[idx] = cand;
+            idx += 1;
+        }
+    }
+    out
+}
+
+fn assert_mldsa_algebraic(
+    pk: &[u8],
+    sk: &[u8],
+    rows_k: usize,
+    cols_l: usize,
+    eta: i64,
+    w_eta: usize,
+) {
+    assert_eq!(pk.len(), 32 + rows_k * 320);
+    let poly_eta_bytes = 32 * w_eta;
+    assert_eq!(
+        sk.len(),
+        128 + (cols_l + rows_k) * poly_eta_bytes + rows_k * 416
+    );
+
+    let rho = &pk[0..32];
+    assert_eq!(rho, &sk[0..32], "ML-DSA rho mismatch between pk and sk");
+
+    let mut tr_exp = [0u8; 64];
+    ShakeXof::new(136, pk).squeeze(&mut tr_exp);
+    assert_eq!(&tr_exp[..], &sk[64..128], "ML-DSA tr != SHAKE256(pk, 64)");
+
+    let s1_off = 128;
+    let s2_off = s1_off + cols_l * poly_eta_bytes;
+    let t0_off = s2_off + rows_k * poly_eta_bytes;
+
+    let mut s1_ntt = vec![[0i64; 256]; cols_l];
+    for (col, s1_poly) in s1_ntt.iter_mut().enumerate().take(cols_l) {
+        let raw = unpack_bits(
+            &sk[s1_off + col * poly_eta_bytes..][..poly_eta_bytes],
+            w_eta,
+            256,
+        );
+        for i in 0..256 {
+            let coeff = eta - i64::from(raw[i]);
+            assert!(
+                coeff.abs() <= eta,
+                "ML-DSA s1 infinity-norm bound violated: {coeff}"
+            );
+            s1_poly[i] = coeff.rem_euclid(MLDSA_Q);
+        }
+        fips204_ntt(s1_poly);
+    }
+
+    for row in 0..rows_k {
+        let t1_raw = unpack_bits(&pk[32 + row * 320..][..320], 10, 256);
+        let s2_raw = unpack_bits(
+            &sk[s2_off + row * poly_eta_bytes..][..poly_eta_bytes],
+            w_eta,
+            256,
+        );
+        let t0_raw = unpack_bits(&sk[t0_off + row * 416..][..416], 13, 256);
+
+        let mut rhs = [0i64; 256];
+        for i in 0..256 {
+            let s2_c = eta - i64::from(s2_raw[i]);
+            assert!(
+                s2_c.abs() <= eta,
+                "ML-DSA s2 infinity-norm bound violated: {s2_c}"
+            );
+            let t0_c = 4096 - i64::from(t0_raw[i]);
+            assert!(
+                t0_c > -4096 && t0_c <= 4096,
+                "ML-DSA t0 range violated: {t0_c}"
+            );
+            let t_full = (i64::from(t1_raw[i]) << 13) + t0_c;
+            rhs[i] = (t_full - s2_c).rem_euclid(MLDSA_Q);
+        }
+        fips204_ntt(&mut rhs);
+
+        let mut lhs = [0i64; 256];
+        let row_u8 = u8::try_from(row).unwrap();
+        for (col, s1_col) in s1_ntt.iter().enumerate().take(cols_l) {
+            let col_u8 = u8::try_from(col).unwrap();
+            let a_hat = expand_a_ntt(rho, row_u8, col_u8);
+            for i in 0..256 {
+                lhs[i] = (lhs[i] + a_hat[i] * s1_col[i]).rem_euclid(MLDSA_Q);
+            }
+        }
+        assert_eq!(
+            lhs, rhs,
+            "ML-DSA Module-LWE equation A*s1 + s2 == t1*2^13 + t0 failed at row {row}"
+        );
+    }
+}
+
+fn decompress_ed25519_pubkey(pub_bytes: &[u8], prime: &Big, curve_d: &Big) -> (Big, Big) {
+    let mut y_bytes = [0u8; 32];
+    y_bytes.copy_from_slice(pub_bytes);
+    let x_sign = (y_bytes[31] >> 7) != 0;
+    y_bytes[31] &= 0x7f;
+    let y_coord = Big::from_le_bytes(&y_bytes);
+    assert!(
+        y_coord.cmp(prime) == std::cmp::Ordering::Less,
+        "Ed25519 non-canonical y >= p"
+    );
+
+    // RFC 8032 Sec 5.1.3 point decompression and curve-equation check: -x^2 + y^2 == 1 + d*x^2*y^2
+    let y_sq = y_coord.mul_mod(&y_coord, prime);
+    let num_u = y_sq.sub_mod(&Big::from_u32(1), prime);
+    let den_v = curve_d
+        .mul_mod(&y_sq, prime)
+        .add_mod(&Big::from_u32(1), prime);
+    let v_sq = den_v.mul_mod(&den_v, prime);
+    let v_cb = v_sq.mul_mod(&den_v, prime);
+    let v_p7 = v_cb.mul_mod(&v_sq, prime).mul_mod(&v_sq, prime);
+    let uv7 = num_u.mul_mod(&v_p7, prime);
+    let exp = prime.sub_raw(&Big::from_u32(5)).0;
+    let mut exp_div8 = Big::zero();
+    for i in 0..8 {
+        exp_div8.0[i] = (exp.0[i] >> 3) | (if i < 7 { exp.0[i + 1] << 29 } else { 0 });
+    }
+    let mut x_coord = num_u
+        .mul_mod(&v_cb, prime)
+        .mul_mod(&uv7.pow_mod(&exp_div8, prime), prime);
+    let vx2 = den_v.mul_mod(&x_coord.mul_mod(&x_coord, prime), prime);
+    if vx2 != num_u {
+        assert_eq!(
+            vx2,
+            prime.sub_mod(&num_u, prime),
+            "Ed25519 point decompression: no square root"
+        );
+        let pm1 = prime.sub_raw(&Big::from_u32(1)).0;
+        let mut exp_quarter = Big::zero();
+        for i in 0..8 {
+            exp_quarter.0[i] = (pm1.0[i] >> 2) | (if i < 7 { pm1.0[i + 1] << 30 } else { 0 });
+        }
+        let sqrt_m1 = Big::from_u32(2).pow_mod(&exp_quarter, prime);
+        x_coord = x_coord.mul_mod(&sqrt_m1, prime);
+    }
+    if x_coord.bit(0) != x_sign {
+        x_coord = prime.sub_mod(&x_coord, prime);
+    }
+    let x_sq = x_coord.mul_mod(&x_coord, prime);
+    let lhs = y_sq.sub_mod(&x_sq, prime);
+    let rhs = Big::from_u32(1).add_mod(&curve_d.mul_mod(&x_sq, prime).mul_mod(&y_sq, prime), prime);
+    assert_eq!(
+        lhs, rhs,
+        "Ed25519 point fails curve equation -x^2 + y^2 = 1 + d*x^2*y^2"
+    );
+    assert!(
+        !(x_coord.is_zero() && y_coord == Big::from_u32(1)),
+        "Ed25519 public key is identity"
+    );
+    (x_coord, y_coord)
+}
+
+fn validate_ed25519_keypair(seed: &[u8; 32], raw: &[u8]) {
+    assert_eq!(raw.len(), 96, "Ed25519 output length != 96");
+    let pub_bytes = &raw[0..32];
+    let sec_bytes = &raw[32..96];
+    assert_eq!(&sec_bytes[0..32], seed, "Ed25519 sk seed prefix mismatch");
+    assert_eq!(
+        &sec_bytes[32..64],
+        pub_bytes,
+        "Ed25519 sk public suffix mismatch"
+    );
+
+    let (prime, curve_d, two_d) = ed25519_params();
+    let (x_coord, y_coord) = decompress_ed25519_pubkey(pub_bytes, &prime, &curve_d);
+
+    // Prime-order subgroup check: [L]A == (0, 1)
+    let order_l = Big::from_be_bytes(&hex_decode(
+        "1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed",
+    ));
+    let pub_pt = (
+        x_coord,
+        y_coord,
+        Big::from_u32(1),
+        x_coord.mul_mod(&y_coord, &prime),
+    );
+    let mut acc_pt = (Big::zero(), Big::from_u32(1), Big::from_u32(1), Big::zero());
+    for i in (0..=252).rev() {
+        acc_pt = ed25519_add(&acc_pt, &acc_pt, &prime, &two_d);
+        if order_l.bit(i) {
+            acc_pt = ed25519_add(&acc_pt, &pub_pt, &prime, &two_d);
+        }
+    }
+    let z_inv = acc_pt.2.inv_mod(&prime);
+    assert!(
+        acc_pt.0.mul_mod(&z_inv, &prime).is_zero(),
+        "Ed25519 [L]A.x != 0"
+    );
+    assert_eq!(
+        acc_pt.1.mul_mod(&z_inv, &prime),
+        Big::from_u32(1),
+        "Ed25519 [L]A.y != 1"
+    );
+
+    let (ref_pub, ref_sec) = ed25519_keygen(seed);
+    assert_eq!(
+        pub_bytes,
+        ref_pub.as_slice(),
+        "Ed25519 pk mismatch vs RFC 8032 derivation"
+    );
+    assert_eq!(
+        sec_bytes,
+        ref_sec.as_slice(),
+        "Ed25519 sk mismatch vs RFC 8032 derivation"
+    );
+}
+
+fn validate_weierstrass_keypair(
+    curve: &WeierstrassCurve,
+    algo_tag: u8,
+    seed: &[u8; 32],
+    raw: &[u8],
+) {
+    let blen = curve.byte_len;
+    assert_eq!(
+        raw.len(),
+        1 + 3 * blen,
+        "Weierstrass output length mismatch"
+    );
+    assert_eq!(raw[0], 0x04, "SEC 1 uncompressed point tag != 0x04");
+    let x_slice = &raw[1..=blen];
+    let y_slice = &raw[(1 + blen)..=(2 * blen)];
+    let d_slice = &raw[(1 + 2 * blen)..=(3 * blen)];
+    if curve.bit_len == 521 {
+        assert_eq!(x_slice[0] & 0xfe, 0, "P-521 X upper padding bits non-zero");
+        assert_eq!(y_slice[0] & 0xfe, 0, "P-521 Y upper padding bits non-zero");
+        assert_eq!(d_slice[0] & 0xfe, 0, "P-521 d upper padding bits non-zero");
+    }
+    let pub_x = Big::from_be_bytes(x_slice);
+    let pub_y = Big::from_be_bytes(y_slice);
+    let scalar_d = Big::from_be_bytes(d_slice);
+    assert!(
+        !scalar_d.is_zero() && scalar_d.cmp(&curve.n) == std::cmp::Ordering::Less,
+        "Scalar d out of [1, n-1]"
+    );
+    assert!(pub_x.cmp(&curve.p) == std::cmp::Ordering::Less, "X >= p");
+    assert!(pub_y.cmp(&curve.p) == std::cmp::Ordering::Less, "Y >= p");
+    curve.assert_on_curve(&pub_x, &pub_y);
+    let (_, _, inf_n) = curve.scalar_mul(&curve.n, &pub_x, &pub_y);
+    assert!(inf_n, "Subgroup check [n]Q == O failed");
+    let (mul_x, mul_y, inf_d) = curve.scalar_mul(&scalar_d, &curve.gx, &curve.gy);
+    assert!(
+        !inf_d && mul_x == pub_x && mul_y == pub_y,
+        "Discrete-log relation [d]G == Q failed"
+    );
+    let (ref_pub, ref_sec) = curve.keygen(seed, algo_tag);
+    assert_eq!(
+        &raw[..=(2 * blen)],
+        ref_pub.as_slice(),
+        "Weierstrass pk mismatch vs FIPS 186-5 A.2.2"
+    );
+    assert_eq!(
+        d_slice,
+        ref_sec.as_slice(),
+        "Weierstrass sk mismatch vs FIPS 186-5 A.2.2"
+    );
+}
+
+fn validate_hw_output(algo: u32, seed: &[u8; 32], raw: &[u8]) {
+    let msg = b"nix-flake-check hardware key validity challenge";
+    let bad_msg = b"nix-flake-check hardware key validity challengE";
+    let rnd = [0xA5u8; 32];
+    match algo {
+        0 => {
+            assert_eq!(raw.len(), 1312 + 2560);
+            assert_mldsa_algebraic(&raw[..1312], &raw[1312..], 4, 4, 2, 3);
+            let vk = ml_dsa_44::MLDSA44VerificationKey::new(raw[..1312].try_into().unwrap());
+            let sk = ml_dsa_44::MLDSA44SigningKey::new(raw[1312..].try_into().unwrap());
+            let sig = ml_dsa_44::sign(&sk, msg, b"", rnd).unwrap();
+            ml_dsa_44::verify(&vk, msg, b"", &sig).expect("ML-DSA-44 hardware key verify failed");
+            assert!(
+                ml_dsa_44::verify(&vk, bad_msg, b"", &sig).is_err(),
+                "ML-DSA-44 accepted tampered msg"
+            );
+            let exp = ml_dsa_44::generate_key_pair(*seed);
+            assert_eq!(&raw[..1312], exp.verification_key.as_slice());
+            assert_eq!(&raw[1312..], exp.signing_key.as_slice());
+        }
+        1 => {
+            assert_eq!(raw.len(), 1952 + 4032);
+            assert_mldsa_algebraic(&raw[..1952], &raw[1952..], 6, 5, 4, 4);
+            let vk = ml_dsa_65::MLDSA65VerificationKey::new(raw[..1952].try_into().unwrap());
+            let sk = ml_dsa_65::MLDSA65SigningKey::new(raw[1952..].try_into().unwrap());
+            let sig = ml_dsa_65::sign(&sk, msg, b"", rnd).unwrap();
+            ml_dsa_65::verify(&vk, msg, b"", &sig).expect("ML-DSA-65 hardware key verify failed");
+            assert!(
+                ml_dsa_65::verify(&vk, bad_msg, b"", &sig).is_err(),
+                "ML-DSA-65 accepted tampered msg"
+            );
+            let exp = ml_dsa_65::generate_key_pair(*seed);
+            assert_eq!(&raw[..1952], exp.verification_key.as_slice());
+            assert_eq!(&raw[1952..], exp.signing_key.as_slice());
+        }
+        2 => {
+            assert_eq!(raw.len(), 2592 + 4896);
+            assert_mldsa_algebraic(&raw[..2592], &raw[2592..], 8, 7, 2, 3);
+            let vk = ml_dsa_87::MLDSA87VerificationKey::new(raw[..2592].try_into().unwrap());
+            let sk = ml_dsa_87::MLDSA87SigningKey::new(raw[2592..].try_into().unwrap());
+            let sig = ml_dsa_87::sign(&sk, msg, b"", rnd).unwrap();
+            ml_dsa_87::verify(&vk, msg, b"", &sig).expect("ML-DSA-87 hardware key verify failed");
+            assert!(
+                ml_dsa_87::verify(&vk, bad_msg, b"", &sig).is_err(),
+                "ML-DSA-87 accepted tampered msg"
+            );
+            let exp = ml_dsa_87::generate_key_pair(*seed);
+            assert_eq!(&raw[..2592], exp.verification_key.as_slice());
+            assert_eq!(&raw[2592..], exp.signing_key.as_slice());
+        }
+        3 => validate_ed25519_keypair(seed, raw),
+        4 => validate_weierstrass_keypair(&p256_curve(), 4, seed, raw),
+        5 => validate_weierstrass_keypair(&p384_curve(), 5, seed, raw),
+        6 => validate_weierstrass_keypair(&p521_curve(), 6, seed, raw),
+        _ => panic!("Unsupported algo {algo}"),
+    }
+    println!(
+        "VALIDATED algo {algo} ({} B): algebraic point/ring equations, subgroup order, KAT, and roundtrip OK",
+        raw.len()
+    );
+}
+
 fn write_hex_lines(path: &Path, pk: &[u8], sk: &[u8]) {
     let mut s = String::with_capacity((pk.len() + sk.len()) * 3);
     for &b in pk.iter().chain(sk.iter()) {
@@ -856,6 +1244,21 @@ fn generate_golden_files(out_dir: &Path) {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.len() >= 2 && args[1] == "--validate" {
+        assert_eq!(
+            args.len(),
+            5,
+            "Usage: ml-dsa-87-kernel --validate <algo> <64-char-seed-hex> <key_hex_file>"
+        );
+        self_test_kats();
+        let algo: u32 = args[2].parse().unwrap();
+        let seed_vec = hex_decode(&args[3]);
+        let seed: [u8; 32] = seed_vec.try_into().expect("Expected 32-byte seed hex");
+        let raw = read_hex_file(Path::new(&args[4]));
+        validate_hw_output(algo, &seed, &raw);
+        return;
+    }
+
     self_test_kats();
     println!("KAT self-tests PASSED (RFC 8032 Ed25519 + RFC 6979 P-256/P-384/P-521).");
     let out_dir = if args.len() > 1 {
