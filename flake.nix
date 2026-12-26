@@ -16,6 +16,7 @@
       system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
+        clangUnwrapped = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
         hasRustKernel = builtins.pathExists ./rust-kernel/Cargo.toml;
 
         dprintMd = pkgs.writeShellScriptBin "dprint-md" ''
@@ -34,7 +35,9 @@
           name = "treefmt";
           runtimeInputs = [
             dprintMd
+            pkgs.clang-tools
             pkgs.nixfmt
+            pkgs.ruff
             pkgs.rustfmt
             pkgs.taplo
           ];
@@ -62,30 +65,81 @@
               mkdir -p "$out"
             '';
 
-        lintCheck =
-          pkgs.runCommand "ml-dsa-87-rtl-lint-check"
-            {
-              nativeBuildInputs = [
-                pkgs.deadnix
-                pkgs.statix
-                pkgs.taplo
-                pkgs.typos
-              ];
-            }
-            ''
-              cd "${self}"
-              HOME="$(mktemp -d)"
-              export HOME
-              statix check .
-              deadnix --fail .
-              shopt -s globstar nullglob
-              toml_files=( **/*.toml )
-              if (( ''${#toml_files[@]} > 0 )); then
-                taplo check "''${toml_files[@]}"
+        cWarnFlags = "-Werror -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wstrict-prototypes -Wundef -Wvla -fno-strict-overflow";
+        tidyChecks = "bugprone-*,cert-*,clang-analyzer-*,misc-*,performance-*,portability-*,-bugprone-easily-swappable-parameters,-misc-no-recursion,-cert-err34-c";
+
+        lintCheck = pkgs.stdenv.mkDerivation {
+          name = "ml-dsa-87-rtl-lint-check";
+          src = self;
+          hardeningDisable = [ "all" ];
+          nativeBuildInputs = [
+            pkgs.clang
+            pkgs.clang-tools
+            pkgs.deadnix
+            pkgs.llvm
+            pkgs.python3
+            pkgs.ruff
+            pkgs.statix
+            pkgs.taplo
+            pkgs.typos
+          ];
+          buildPhase = ''
+            runHook preBuild
+            HOME="$(mktemp -d)"
+            export HOME
+            TMP_LINT="$(mktemp -d)"
+
+            statix check .
+            deadnix --fail .
+
+            shopt -s globstar nullglob
+            toml_files=( **/*.toml )
+            if (( ''${#toml_files[@]} > 0 )); then
+              taplo check "''${toml_files[@]}"
+            fi
+            typos --config _typos.toml .
+
+            py_files=( **/*.py )
+            if (( ''${#py_files[@]} > 0 )); then
+              ruff check --select E,F,W,B,I,UP,SIM,C4,PIE,RUF,S --ignore E501,S101 "''${py_files[@]}"
+              python3 -m py_compile "''${py_files[@]}"
+            fi
+
+            if [[ -f fw/keygen_fw.c ]]; then
+              c_modes=( "" )
+              if grep -q "HARDEN_MASK" fw/keygen_fw.c; then
+                c_modes=( "-DHARDEN_MASK=0 -DMEM_TOP=8192u" "-DHARDEN_MASK=127 -DMEM_TOP=10240u" )
+              elif grep -q "SC_HARDENED" fw/keygen_fw.c; then
+                c_modes=( "-DSC_HARDENED=0" "-DSC_HARDENED=1" )
               fi
-              typos --config _typos.toml .
-              mkdir -p "$out"
-            '';
+              for cm in "''${c_modes[@]}"; do
+                # shellcheck disable=SC2086
+                ${clangUnwrapped} \
+                  --target=riscv32-unknown-elf -march=rv32ic -mabi=ilp32 -mcmodel=medlow \
+                  -nostdinc -isystem "$(${clangUnwrapped} -print-resource-dir)/include" \
+                  -Oz -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -fno-pie -mrelax \
+                  -msave-restore -mllvm -enable-machine-outliner \
+                  -ffixed-x24 -ffixed-x25 -ffixed-x26 -ffixed-x27 \
+                  -ffixed-x28 -ffixed-x29 -ffixed-x30 -ffixed-x31 \
+                  ${cWarnFlags} $cm -c fw/keygen_fw.c -o "$TMP_LINT/fw.o"
+
+                # shellcheck disable=SC2086
+                clang -O2 -DHOST_TEST ${cWarnFlags} \
+                  -fsanitize=address,undefined -fno-sanitize-recover=all \
+                  $cm fw/keygen_fw.c -o "$TMP_LINT/host_fw"
+                "$TMP_LINT/host_fw"
+
+                # shellcheck disable=SC2086
+                ${pkgs.clang-tools}/bin/clang-tidy --warnings-as-errors='*' -checks='${tidyChecks}' \
+                  fw/keygen_fw.c -- -DHOST_TEST ${cWarnFlags} $cm
+              done
+            fi
+            runHook postBuild
+          '';
+          installPhase = ''
+            mkdir -p "$out"
+          '';
+        };
 
         rustKernel =
           if hasRustKernel then
@@ -136,6 +190,7 @@
             pkgs.cargo
             pkgs.cargo-deny
             pkgs.circt
+            pkgs.clang-tools
             pkgs.clang
             pkgs.clippy
             pkgs.deadnix
@@ -146,6 +201,7 @@
             pkgs.nextpnr
             pkgs.nixfmt
             pkgs.python3
+            pkgs.ruff
             pkgs.rustc
             pkgs.rustfmt
             pkgs.statix

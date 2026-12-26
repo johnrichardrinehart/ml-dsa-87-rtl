@@ -1,3 +1,8 @@
+[formatter.c]
+command = "clang-format"
+options = ["-i"]
+includes = ["*.c"]
+
 [formatter.markdown]
 command = "dprint-md"
 includes = ["*.md"]
@@ -5,6 +10,11 @@ includes = ["*.md"]
 [formatter.nix]
 command = "nixfmt"
 includes = ["*.nix"]
+
+[formatter.python]
+command = "ruff"
+options = ["format"]
+includes = ["*.py"]
 
 [formatter.rust]
 command = "rustfmt"
