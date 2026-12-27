@@ -1,3 +1,4 @@
+mod asic_sv;
 mod checks;
 mod circt_asm;
 mod circt_core;

@@ -1,0 +1,27 @@
+// Board-specific pin constraints for Gowin GW1N-LV4QN48C6/I5 (QFN-48)
+IO_LOC "clk" 10;
+IO_LOC "rst" 13;
+IO_LOC "start" 14;
+IO_LOC "algo_sel[0]" 15;
+IO_LOC "algo_sel[1]" 16;
+IO_LOC "algo_sel[2]" 17;
+IO_LOC "seed_we" 18;
+IO_LOC "seed_byte[0]" 19;
+IO_LOC "seed_byte[1]" 20;
+IO_LOC "seed_byte[2]" 21;
+IO_LOC "seed_byte[3]" 22;
+IO_LOC "seed_byte[4]" 23;
+IO_LOC "seed_byte[5]" 24;
+IO_LOC "seed_byte[6]" 27;
+IO_LOC "seed_byte[7]" 28;
+IO_LOC "key_byte[0]" 29;
+IO_LOC "key_byte[1]" 30;
+IO_LOC "key_byte[2]" 35;
+IO_LOC "key_byte[3]" 38;
+IO_LOC "key_byte[4]" 39;
+IO_LOC "key_byte[5]" 40;
+IO_LOC "key_byte[6]" 41;
+IO_LOC "key_byte[7]" 42;
+IO_LOC "key_valid" 43;
+IO_LOC "done" 44;
+IO_LOC "fault" 45;

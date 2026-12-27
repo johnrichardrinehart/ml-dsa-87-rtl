@@ -6,6 +6,7 @@ use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::Path;
 
+use crate::asic_sv::{AsicSramKind, generate_asic_sv_files};
 use crate::circt_asm::RomUcodeResult;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1390,90 +1391,112 @@ struct GenCirctArgs {
     out_data_rom: Option<String>,
     out_ucode_rom: Option<String>,
     out_mlir: Option<String>,
+    out_asic_sv_dir: Option<String>,
+    emit_asic_sram_bb: bool,
+    asic_sram_kind: AsicSramKind,
     self_test: bool,
     golden_dir: String,
 }
 
+fn apply_gen_circt_flag(
+    cfg: &mut GenCirctArgs,
+    ucode_words_arg: &mut usize,
+    args: &[String],
+    i: &mut usize,
+) {
+    let (flag, inline_val) = match args[*i].split_once('=') {
+        Some((f, v)) => (f, Some(v)),
+        None => (args[*i].as_str(), None),
+    };
+    match flag {
+        "--mem-words" => {
+            cfg.mem_words = parse_usize_auto(&take_flag_val(args, i, inline_val, "--mem-words"));
+        }
+        "--ucode-words" => {
+            *ucode_words_arg =
+                parse_usize_auto(&take_flag_val(args, i, inline_val, "--ucode-words"));
+        }
+        "--harden-mask" => {
+            cfg.harden_mask = parse_u32_auto(&take_flag_val(args, i, inline_val, "--harden-mask"));
+        }
+        "--out-data-rom" => {
+            cfg.out_data_rom = Some(take_flag_val(args, i, inline_val, "--out-data-rom"));
+        }
+        "--out-ucode-rom" => {
+            cfg.out_ucode_rom = Some(take_flag_val(args, i, inline_val, "--out-ucode-rom"));
+        }
+        "--out-mlir" => {
+            cfg.out_mlir = Some(take_flag_val(args, i, inline_val, "--out-mlir"));
+        }
+        "--out-asic-sv-dir" => {
+            cfg.out_asic_sv_dir = Some(take_flag_val(args, i, inline_val, "--out-asic-sv-dir"));
+        }
+        "--emit-asic-sram-bb" => {
+            assert!(inline_val.is_none(), "--emit-asic-sram-bb takes no value");
+            cfg.emit_asic_sram_bb = true;
+        }
+        "--asic-sram-kind" => {
+            cfg.asic_sram_kind =
+                AsicSramKind::parse(&take_flag_val(args, i, inline_val, "--asic-sram-kind"));
+        }
+        "--golden-dir" => {
+            cfg.golden_dir = take_flag_val(args, i, inline_val, "--golden-dir");
+        }
+        "--self-test" => {
+            assert!(inline_val.is_none(), "--self-test takes no value");
+            cfg.self_test = true;
+        }
+        other => panic!("Unknown flag in gen-circt-core CLI: {other}"),
+    }
+}
+
 fn parse_gen_circt_args(args: &[String]) -> GenCirctArgs {
-    let mut mem_words: usize = 1024;
     let mut ucode_words_arg: usize = 0;
-    let mut harden_mask: u32 = 0;
-    let mut out_data_rom: Option<String> = None;
-    let mut out_ucode_rom: Option<String> = None;
-    let mut out_mlir: Option<String> = None;
-    let mut self_test = false;
-    let mut golden_dir = "build/golden".to_string();
+    let mut cfg = GenCirctArgs {
+        mem_words: 1024,
+        ucode_words: 0,
+        harden_mask: 0,
+        out_data_rom: None,
+        out_ucode_rom: None,
+        out_mlir: None,
+        out_asic_sv_dir: None,
+        emit_asic_sram_bb: false,
+        asic_sram_kind: AsicSramKind::Behavioral,
+        self_test: false,
+        golden_dir: "build/golden".to_string(),
+    };
 
     let mut i = usize::from(!args.is_empty() && !args[0].starts_with('-'));
     while i < args.len() {
-        let arg = args[i].as_str();
-        let (flag, inline_val) = match arg.split_once('=') {
-            Some((f, v)) => (f, Some(v)),
-            None => (arg, None),
-        };
-        match flag {
-            "--mem-words" => {
-                mem_words =
-                    parse_usize_auto(&take_flag_val(args, &mut i, inline_val, "--mem-words"));
-            }
-            "--ucode-words" => {
-                ucode_words_arg =
-                    parse_usize_auto(&take_flag_val(args, &mut i, inline_val, "--ucode-words"));
-            }
-            "--harden-mask" => {
-                harden_mask =
-                    parse_u32_auto(&take_flag_val(args, &mut i, inline_val, "--harden-mask"));
-            }
-            "--out-data-rom" => {
-                out_data_rom = Some(take_flag_val(args, &mut i, inline_val, "--out-data-rom"));
-            }
-            "--out-ucode-rom" => {
-                out_ucode_rom = Some(take_flag_val(args, &mut i, inline_val, "--out-ucode-rom"));
-            }
-            "--out-mlir" => {
-                out_mlir = Some(take_flag_val(args, &mut i, inline_val, "--out-mlir"));
-            }
-            "--golden-dir" => {
-                golden_dir = take_flag_val(args, &mut i, inline_val, "--golden-dir");
-            }
-            "--self-test" => {
-                assert!(inline_val.is_none(), "--self-test takes no value");
-                self_test = true;
-            }
-            other => panic!("Unknown flag in gen-circt-core CLI: {other}"),
-        }
+        apply_gen_circt_flag(&mut cfg, &mut ucode_words_arg, args, &mut i);
         i += 1;
     }
 
-    if !self_test && out_data_rom.is_none() && out_ucode_rom.is_none() && out_mlir.is_none() {
-        out_data_rom = Some("build/circt_data_rom.hex".to_string());
-        out_ucode_rom = Some("build/circt_ucode_rom.hex".to_string());
-        out_mlir = Some("build/pqc_ecc_core.mlir".to_string());
+    if !cfg.self_test
+        && cfg.out_data_rom.is_none()
+        && cfg.out_ucode_rom.is_none()
+        && cfg.out_mlir.is_none()
+        && cfg.out_asic_sv_dir.is_none()
+    {
+        cfg.out_data_rom = Some("build/circt_data_rom.hex".to_string());
+        cfg.out_ucode_rom = Some("build/circt_ucode_rom.hex".to_string());
+        cfg.out_mlir = Some("build/pqc_ecc_core.mlir".to_string());
     }
 
-    let ucode_words = if ucode_words_arg > 0 {
+    cfg.ucode_words = if ucode_words_arg > 0 {
         ucode_words_arg
-    } else if (harden_mask & 0x5C) == 0 {
+    } else if (cfg.harden_mask & 0x5C) == 0 {
         1536
     } else {
         1792
     };
     assert_eq!(
-        ucode_words % 256,
+        cfg.ucode_words % 256,
         0,
-        "ucode_words ({ucode_words}) must be a multiple of 256"
+        "ucode_words ({}) must be a multiple of 256",
+        cfg.ucode_words
     );
-
-    GenCirctArgs {
-        mem_words,
-        ucode_words,
-        harden_mask,
-        out_data_rom,
-        out_ucode_rom,
-        out_mlir,
-        self_test,
-        golden_dir,
-    }
+    cfg
 }
 
 fn run_circt_self_test(mem_words: usize, golden_dir: &str) {
@@ -1556,17 +1579,34 @@ pub fn run_gen_circt_core_cli(args: &[String]) {
         );
     }
 
-    let mlir_text = crate::circt_core::build_pqc_ecc_circt_module(
-        res.ram_zp_base,
-        res.ram_seed_base,
-        res.entry_pc,
-        ucode_ebrs,
-    );
     if let Some(ref p) = cfg.out_mlir {
+        let mlir_text = crate::circt_core::build_pqc_ecc_circt_module(
+            res.ram_zp_base,
+            res.ram_seed_base,
+            res.entry_pc,
+            ucode_ebrs,
+        );
         write_text_creating_parent(p, &mlir_text);
         println!(
             "Wrote CIRCT MLIR hardware core to {p} ({} lines)",
             mlir_text.lines().count()
+        );
+    }
+
+    if let Some(ref dir) = cfg.out_asic_sv_dir {
+        let dir_path = Path::new(dir);
+        for (fname, content) in
+            generate_asic_sv_files(&res, cfg.asic_sram_kind, cfg.emit_asic_sram_bb)
+        {
+            let full = dir_path.join(fname);
+            write_text_creating_parent(full.to_str().unwrap(), &content);
+        }
+        println!(
+            "Wrote ASIC SV modules ({:?}) to {dir} ({}w data ROM, {}hw ucode ROM, {}w SRAM)",
+            cfg.asic_sram_kind,
+            res.rom_len,
+            res.ucode_halfwords,
+            res.data_mem.len() - res.ram_zp_base,
         );
     }
 

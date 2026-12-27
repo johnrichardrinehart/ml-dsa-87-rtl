@@ -1,8 +1,17 @@
-// Cycle-driven C++ testbench for RV32IC+CIRCT, CPU-free CIRCT, and post-P&R netlists.
+// Cycle-driven C++ testbench for RV32IC+CIRCT, CPU-free CIRCT, ASIC, and post-P&R netlists.
 // Supports golden comparison, arbitrary IV runs, and glitch/computational fault-injection tests.
+#ifdef ASIC_TOP
+#include "Vpqc_ecc_asic.h"
+#ifndef POST_PNR
+#include "Vpqc_ecc_asic___024root.h"
+#endif
+using TopDut = Vpqc_ecc_asic;
+#else
 #include "Vpqc_ecc_ice40.h"
 #ifndef POST_PNR
 #include "Vpqc_ecc_ice40___024root.h"
+#endif
+using TopDut = Vpqc_ecc_ice40;
 #endif
 #include "verilated.h"
 #ifndef MEM_WORDS_PARAM
@@ -114,7 +123,7 @@ int main(int argc, char **argv) {
     const std::vector<uint8_t> seed =
         seed_hex_arg ? parse_seed_hex(seed_hex_arg) : load_hex(seed_path.c_str());
 
-    auto *dut = new Vpqc_ecc_ice40;
+    auto *dut = new TopDut;
     const auto tick = [&]() {
         dut->clk = 0;
         dut->eval();
@@ -179,7 +188,20 @@ int main(int argc, char **argv) {
             }
 #ifndef POST_PNR
             if (inject_math_cyc > 0 && cyc == inject_math_cyc) {
+#ifdef ASIC_TOP
+                if (inject_math_word >= 444u) {
+                    const uint32_t ridx = inject_math_word - 444u;
+                    if (ridx < 512u) {
+                        dut->rootp->pqc_ecc_asic__DOT__u_sram_tech__DOT__lo_ram[ridx] ^=
+                            0x13579BDFu;
+                    } else if (ridx < 580u) {
+                        dut->rootp->pqc_ecc_asic__DOT__u_sram_tech__DOT__hi_ram[ridx - 512u] ^=
+                            0x13579BDFu;
+                    }
+                }
+#else
                 dut->rootp->pqc_ecc_ice40__DOT__mem[inject_math_word] ^= 0x13579BDFu;
+#endif
             }
 #endif
             tick();
