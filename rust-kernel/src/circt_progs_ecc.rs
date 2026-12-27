@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::circt_asm::{
-    UAsm16, C_ALGO3, C_ALGO4, C_ALGO5, C_ALGO6, C_CY, C_H_ARITH, C_H_BLIND, C_H_BOOL, C_H_CT,
-    C_H_FAULT, C_NEG, C_Z, R_BX, R_BZ, R_GX, R_GY, R_GZ, R_N, R_P, R_QX, R_QY, R_QZ, R_T0, R_T1,
+    C_ALGO3, C_ALGO4, C_ALGO5, C_ALGO6, C_CY, C_H_ARITH, C_H_BLIND, C_H_BOOL, C_H_CT, C_H_FAULT,
+    C_NEG, C_Z, R_BX, R_BZ, R_GX, R_GY, R_GZ, R_N, R_P, R_QX, R_QY, R_QZ, R_T0, R_T1, UAsm16,
 };
 
 #[derive(Clone, Copy)]

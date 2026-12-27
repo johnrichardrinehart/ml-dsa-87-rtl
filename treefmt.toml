@@ -13,12 +13,12 @@ includes = ["*.nix"]
 
 [formatter.rust]
 command = "rustfmt"
-options = ["--edition", "2021"]
+options = ["--edition", "2024"]
 includes = ["*.rs"]
 
 [formatter.shell]
 command = "shfmt"
-options = ["-i", "2", "-ci", "-w"]
+options = ["-ln", "bash", "-i", "2", "-ci", "-w"]
 includes = ["*.sh"]
 
 [formatter.toml]

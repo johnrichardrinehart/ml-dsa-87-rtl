@@ -1,11 +1,12 @@
 [package]
 name = "ml-dsa-87-kernel"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.101"
 publish = false
 
 [dependencies]
-libcrux-ml-dsa = { version = "0.0.9", default-features = false, features = [
+libcrux-ml-dsa = { version = "0.0.13", default-features = false, features = [
   "mldsa44",
   "mldsa65",
   "mldsa87",
@@ -15,6 +16,7 @@ libcrux-ml-dsa = { version = "0.0.9", default-features = false, features = [
 unsafe_code = "forbid"
 unused_must_use = "deny"
 rust_2018_idioms = { level = "deny", priority = -1 }
+rust_2024_compatibility = { level = "deny", priority = -1 }
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }

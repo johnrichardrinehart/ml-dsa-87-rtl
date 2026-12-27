@@ -1344,15 +1344,15 @@ fn parse_usize_auto(s: &str) -> usize {
 
 fn write_text_creating_parent(path_str: &str, content: &str) {
     let p = Path::new(path_str);
-    if let Some(parent) = p.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).unwrap_or_else(|e| {
-                panic!(
-                    "Failed to create parent directory {}: {e}",
-                    parent.display()
-                )
-            });
-        }
+    if let Some(parent) = p.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).unwrap_or_else(|e| {
+            panic!(
+                "Failed to create parent directory {}: {e}",
+                parent.display()
+            )
+        });
     }
     fs::write(p, content).unwrap_or_else(|e| panic!("Failed to write {}: {e}", p.display()));
 }

@@ -630,10 +630,10 @@ impl UAsm16 {
     fn seq_call_height(&self, seq_slice: &[Parcel], height: &[i32]) -> i32 {
         let mut seq_call_h = 0i32;
         for x in seq_slice {
-            if let Parcel::Tgt { op4, tgt } = x {
-                if *op4 == OP_CALL {
-                    seq_call_h = seq_call_h.max(1 + height[self.labels[tgt]]);
-                }
+            if let Parcel::Tgt { op4, tgt } = x
+                && *op4 == OP_CALL
+            {
+                seq_call_h = seq_call_h.max(1 + height[self.labels[tgt]]);
             }
         }
         seq_call_h
@@ -643,10 +643,10 @@ impl UAsm16 {
         let n = self.parcels.len();
         let mut after_skip = HashSet::new();
         for (i, p) in self.parcels.iter().enumerate() {
-            if let Parcel::Raw(w) = p {
-                if ((*w >> 12) & 0xF) == OP_BR_REL {
-                    after_skip.insert(i + 1);
-                }
+            if let Parcel::Raw(w) = p
+                && ((*w >> 12) & 0xF) == OP_BR_REL
+            {
+                after_skip.insert(i + 1);
             }
         }
         let lbl_positions: HashSet<usize> = self.labels.values().copied().collect();
@@ -830,14 +830,14 @@ impl UAsm16 {
             let mut changed = false;
             let mut cur = 0usize;
             for (idx, p) in self.parcels.iter().enumerate() {
-                if let Parcel::Br { tgt, .. } = p {
-                    if !long_brs.contains(&idx) {
-                        let tval = i64::try_from(pos_map[tgt]).unwrap();
-                        let rel = tval - i64::try_from(cur).unwrap();
-                        if !(-64..=63).contains(&rel) {
-                            long_brs.insert(idx);
-                            changed = true;
-                        }
+                if let Parcel::Br { tgt, .. } = p
+                    && !long_brs.contains(&idx)
+                {
+                    let tval = i64::try_from(pos_map[tgt]).unwrap();
+                    let rel = tval - i64::try_from(cur).unwrap();
+                    if !(-64..=63).contains(&rel) {
+                        long_brs.insert(idx);
+                        changed = true;
                     }
                 }
                 cur += if matches!(p, Parcel::Br { .. }) && long_brs.contains(&idx) {

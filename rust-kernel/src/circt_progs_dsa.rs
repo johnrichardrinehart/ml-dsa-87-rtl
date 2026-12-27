@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::circt_asm::{
-    UAsm16, C_ALGO0, C_ALGO1, C_ALGO2, C_CY, C_H_ARITH, C_H_BOOL, C_H_FAULT, C_NEG, C_Z,
+    C_ALGO0, C_ALGO1, C_ALGO2, C_CY, C_H_ARITH, C_H_BOOL, C_H_FAULT, C_NEG, C_Z, UAsm16,
 };
 
 #[derive(Clone, Copy)]

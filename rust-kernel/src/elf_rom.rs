@@ -460,31 +460,32 @@ fn collect_relax_sites(
                         addend: r.addend,
                     },
                 );
-            } else if r.rtype == R_RISCV_HI20 {
-                if let Some(r2) = by_off.get(&(r.offset + 4)) {
-                    if r2.rtype == R_RISCV_LO12_I && r2.sym == r.sym && r2.addend == r.addend {
-                        let i0 = read_u32_le(raw, r.offset);
-                        let i1 = read_u32_le(raw, r.offset + 4);
-                        let rd0 = (i0 >> 7) & 0x1F;
-                        let rd1 = (i1 >> 7) & 0x1F;
-                        let rs1 = (i1 >> 15) & 0x1F;
-                        if (i0 & 0x7F) == 0x37
-                            && (i1 & 0x707F) == 0x0013
-                            && rd0 != 0
-                            && rd1 == rd0
-                            && rs1 == rd0
-                        {
-                            hsites.insert(
-                                r.offset,
-                                RelaxSite {
-                                    len: 8,
-                                    rd: rd0,
-                                    sym: r.sym,
-                                    addend: r.addend,
-                                },
-                            );
-                        }
-                    }
+            } else if r.rtype == R_RISCV_HI20
+                && let Some(r2) = by_off.get(&(r.offset + 4))
+                && r2.rtype == R_RISCV_LO12_I
+                && r2.sym == r.sym
+                && r2.addend == r.addend
+            {
+                let i0 = read_u32_le(raw, r.offset);
+                let i1 = read_u32_le(raw, r.offset + 4);
+                let rd0 = (i0 >> 7) & 0x1F;
+                let rd1 = (i1 >> 7) & 0x1F;
+                let rs1 = (i1 >> 15) & 0x1F;
+                if (i0 & 0x7F) == 0x37
+                    && (i1 & 0x707F) == 0x0013
+                    && rd0 != 0
+                    && rd1 == rd0
+                    && rs1 == rd0
+                {
+                    hsites.insert(
+                        r.offset,
+                        RelaxSite {
+                            len: 8,
+                            rd: rd0,
+                            sym: r.sym,
+                            addend: r.addend,
+                        },
+                    );
                 }
             }
         }

@@ -285,7 +285,16 @@ fn sha512_32(msg: &[u8; 32]) -> [u8; 64] {
             .wrapping_add(sched[i - 7])
             .wrapping_add(s1);
     }
-    let [mut st_a, mut st_b, mut st_c, mut st_d, mut st_e, mut st_f, mut st_g, mut st_h] = state;
+    let [
+        mut st_a,
+        mut st_b,
+        mut st_c,
+        mut st_d,
+        mut st_e,
+        mut st_f,
+        mut st_g,
+        mut st_h,
+    ] = state;
     for i in 0..80 {
         let sigma1 = st_e.rotate_right(14) ^ st_e.rotate_right(18) ^ st_e.rotate_right(41);
         let ch = (st_e & st_f) ^ ((!st_e) & st_g);
@@ -753,12 +762,16 @@ fn self_test_kats() {
     assert!(!inf384);
     assert_eq!(
         x384.to_be_bytes(48),
-        hex_decode("EC3A4E415B4E19A4568618029F427FA5DA9A8BC4AE92E02E06AAE5286B300C64DEF8F0EA9055866064A254515480BC13"),
+        hex_decode(
+            "EC3A4E415B4E19A4568618029F427FA5DA9A8BC4AE92E02E06AAE5286B300C64DEF8F0EA9055866064A254515480BC13"
+        ),
         "RFC 6979 P-384 Ux failed"
     );
     assert_eq!(
         y384.to_be_bytes(48),
-        hex_decode("8015D9B72D7D57244EA8EF9AC0C621896708A59367F9DFB9F54CA84B3F1C9DB1288B231C3AE0D4FE7344FD2533264720"),
+        hex_decode(
+            "8015D9B72D7D57244EA8EF9AC0C621896708A59367F9DFB9F54CA84B3F1C9DB1288B231C3AE0D4FE7344FD2533264720"
+        ),
         "RFC 6979 P-384 Uy failed"
     );
 
@@ -770,12 +783,16 @@ fn self_test_kats() {
     assert!(!inf521);
     assert_eq!(
         x521.to_be_bytes(66),
-        hex_decode("01894550D0785932E00EAA23B694F213F8C3121F86DC97A04E5A7167DB4E5BCD371123D46E45DB6B5D5370A7F20FB633155D38FFA16D2BD761DCAC474B9A2F5023A4"),
+        hex_decode(
+            "01894550D0785932E00EAA23B694F213F8C3121F86DC97A04E5A7167DB4E5BCD371123D46E45DB6B5D5370A7F20FB633155D38FFA16D2BD761DCAC474B9A2F5023A4"
+        ),
         "RFC 6979 P-521 Ux failed"
     );
     assert_eq!(
         y521.to_be_bytes(66),
-        hex_decode("00493101C962CD4D2FDDF782285E64584139C2F91B47F87FF82354D6630F746A28A0DB25741B5B34A828008B22ACC23F924FAAFBD4D33F81EA66956DFEAA2BFDFCF5"),
+        hex_decode(
+            "00493101C962CD4D2FDDF782285E64584139C2F91B47F87FF82354D6630F746A28A0DB25741B5B34A828008B22ACC23F924FAAFBD4D33F81EA66956DFEAA2BFDFCF5"
+        ),
         "RFC 6979 P-521 Uy failed"
     );
 }

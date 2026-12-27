@@ -4,6 +4,10 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -11,12 +15,29 @@
       self,
       nixpkgs,
       flake-utils,
+      rust-overlay,
     }:
     flake-utils.lib.eachDefaultSystem (
       system:
       let
-        pkgs = nixpkgs.legacyPackages.${system};
-        clangUnwrapped = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+        pkgs = import nixpkgs {
+          inherit system;
+          overlays = [ rust-overlay.overlays.default ];
+        };
+        llvmPkgs = pkgs.llvmPackages_latest;
+        clangUnwrapped = "${llvmPkgs.clang-unwrapped}/bin/clang";
+
+        rustToolchain = pkgs.rust-bin.stable.latest.default.override {
+          extensions = [
+            "clippy"
+            "rust-src"
+            "rustfmt"
+          ];
+        };
+        rustPlatform = pkgs.makeRustPlatform {
+          cargo = rustToolchain;
+          rustc = rustToolchain;
+        };
 
         dprintMd = pkgs.writeShellScriptBin "dprint-md" ''
           set -euo pipefail
@@ -34,12 +55,12 @@
           name = "treefmt";
           runtimeInputs = [
             dprintMd
-            pkgs.clang-tools
+            llvmPkgs.clang-tools
             pkgs.nixfmt
-            pkgs.rustfmt
             pkgs.shfmt
             pkgs.taplo
             pkgs.verible
+            rustToolchain
           ];
           text = ''
             exec ${pkgs.treefmt}/bin/treefmt "$@"
@@ -65,23 +86,21 @@
               mkdir -p "$out"
             '';
 
-        rustKernel = pkgs.rustPlatform.buildRustPackage {
+        rustKernel = rustPlatform.buildRustPackage {
           pname = "ml-dsa-87-kernel";
           version = "0.1.0";
           src = ./rust-kernel;
           cargoLock.lockFile = ./rust-kernel/Cargo.lock;
         };
 
-        rustLintCheck = pkgs.stdenv.mkDerivation {
+        rustLintCheck = llvmPkgs.stdenv.mkDerivation {
           name = "ml-dsa-87-rtl-rust-lint-check";
           src = ./rust-kernel;
           inherit (rustKernel) cargoDeps;
           nativeBuildInputs = [
-            pkgs.cargo
             pkgs.cargo-deny
-            pkgs.clippy
-            pkgs.rustPlatform.cargoSetupHook
-            pkgs.rustc
+            rustPlatform.cargoSetupHook
+            rustToolchain
           ];
           buildPhase = ''
             runHook preBuild
@@ -94,21 +113,23 @@
           '';
         };
 
-        cWarnFlags = "-Werror -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wstrict-prototypes -Wundef -Wvla -fno-strict-overflow";
-        cxxWarnFlags = "-std=c++17 -Werror -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wundef";
+        cWarnFlags = "-std=c23 -Werror -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wstrict-prototypes -Wundef -Wvla -fno-strict-overflow";
+        cxxWarnFlags = "-std=c++23 -Werror -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wundef";
         tidyChecks = "bugprone-*,cert-*,clang-analyzer-*,misc-*,performance-*,portability-*,-bugprone-easily-swappable-parameters,-misc-no-recursion,-cert-err34-c";
+        verilatorMakeFlags = "CXX=clang++ LINK=clang++ VM_PARALLEL_BUILDS=1";
+        verilatorSvFlags = "--language 1800-2023 -Wall";
+        verilatorCxxFlags = "-std=c++23 -O3 -Wno-unknown-warning-option";
 
-        lintCheck = pkgs.stdenv.mkDerivation {
+        lintCheck = llvmPkgs.stdenv.mkDerivation {
           name = "ml-dsa-87-rtl-lint-check";
           src = self;
           hardeningDisable = [ "all" ];
           nativeBuildInputs = [
+            llvmPkgs.clang-tools
+            llvmPkgs.clang
+            llvmPkgs.llvm
             pkgs.circt
-            pkgs.clang-tools
-            pkgs.clang
             pkgs.deadnix
-            pkgs.llvm
-            rustKernel
             pkgs.shellcheck
             pkgs.statix
             pkgs.taplo
@@ -116,6 +137,7 @@
             pkgs.verible
             pkgs.verilator
             pkgs.yosys
+            rustKernel
           ];
           buildPhase = ''
             runHook preBuild
@@ -133,7 +155,7 @@
             fi
             typos --config _typos.toml .
 
-            shellcheck scripts/*.sh
+            shellcheck --shell=bash scripts/*.sh
 
             for pcf in rtl/*.pcf; do
               if grep -Pq '\t|[ \t]+$' "$pcf"; then
@@ -166,7 +188,7 @@
               "$TMP_LINT/host_fw"
 
               # shellcheck disable=SC2086
-              ${pkgs.clang-tools}/bin/clang-tidy --warnings-as-errors='*' -checks='${tidyChecks}' \
+              ${llvmPkgs.clang-tools}/bin/clang-tidy --warnings-as-errors='*' -checks='${tidyChecks}' \
                 fw/keygen_fw.c -- -DHOST_TEST -DGOLDEN_DIR="\"$TMP_LINT/golden\"" ${cWarnFlags} $cm
             done
 
@@ -204,13 +226,14 @@
 
             verible-verilog-lint --rules_config=.rules.verible_lint rtl/*.sv
 
+
             for vflags in \
               "-GUSE_RV32=0 -GMEM_WORDS=1024 -GUCODE_WORDS=1536 -GHARDEN_MASK=0" \
               "-GUSE_RV32=0 -GMEM_WORDS=1024 -GUCODE_WORDS=1792 -GHARDEN_MASK=127" \
               "-GUSE_RV32=1 -GMEM_WORDS=2048 -GHARDEN_MASK=0" \
               "-GUSE_RV32=1 -GMEM_WORDS=2560 -GHARDEN_MASK=127"; do
               # shellcheck disable=SC2086
-              verilator --lint-only -Wall --top-module pqc_ecc_ice40 $vflags \
+              verilator --lint-only ${verilatorSvFlags} --top-module pqc_ecc_ice40 $vflags \
                 "$TMP_LINT/crypto_alu.sv" "$TMP_LINT/pqc_ecc_circt_core.sv" rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv
             done
             yosys -q -p \
@@ -224,7 +247,8 @@
                chparam -set USE_RV32 1 -set MEM_WORDS 2560 -set HARDEN_MASK 127 -set ROM_HEX \"build/fw_rom.hex\" pqc_ecc_ice40; \
                hierarchy -check -top pqc_ecc_ice40; proc; check -assert; scc -expect 0"
 
-            verilator --cc --top-module pqc_ecc_ice40 --Mdir "$TMP_LINT/vobj" \
+            # shellcheck disable=SC2086
+            verilator --cc ${verilatorSvFlags} --top-module pqc_ecc_ice40 --Mdir "$TMP_LINT/vobj" \
               "$TMP_LINT/crypto_alu.sv" "$TMP_LINT/pqc_ecc_circt_core.sv" rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv
             VROOT="$(verilator --getenv VERILATOR_ROOT)"
             for cxm in "" "-DPOST_PNR" "-DSIM_CPU_FREE"; do
@@ -233,7 +257,7 @@
                 -I"$VROOT/include" -I"$VROOT/include/vltstd" -I"$TMP_LINT/vobj" \
                 rtl/sim_main.cpp -o "$TMP_LINT/sim_main.o"
               # shellcheck disable=SC2086
-              ${pkgs.clang-tools}/bin/clang-tidy --warnings-as-errors='*' -checks='${tidyChecks}' \
+              ${llvmPkgs.clang-tools}/bin/clang-tidy --warnings-as-errors='*' -checks='${tidyChecks}' \
                 rtl/sim_main.cpp -- ${cxxWarnFlags} $cxm \
                 -isystem "$VROOT/include" -isystem "$VROOT/include/vltstd" -isystem "$TMP_LINT/vobj"
             done
@@ -242,6 +266,14 @@
           installPhase = ''
             mkdir -p "$out"
           '';
+        };
+
+        hdlSrc = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [
+            ./fw
+            ./rtl
+          ];
         };
 
         mkBitstream =
@@ -272,18 +304,18 @@
             variant = "${archPrefix}${maskSuffix}";
             expectedCirctEbrs = (memWords / 128) + (ucodeWords / 256);
           in
-          pkgs.stdenv.mkDerivation {
+          llvmPkgs.stdenv.mkDerivation {
             pname = "pqc-ecc-ice40-${variant}";
             version = "0.2.0";
-            src = self;
+            src = hdlSrc;
             hardeningDisable = [ "all" ];
             nativeBuildInputs = [
+              llvmPkgs.llvm
               pkgs.circt
               pkgs.icestorm
-              pkgs.llvm
               pkgs.nextpnr
-              rustKernel
               pkgs.yosys
+              rustKernel
             ];
 
             buildPhase = ''
@@ -303,7 +335,7 @@
                     ${clangUnwrapped} \
                       --target=riscv32-unknown-elf -march=rv32ic -mabi=ilp32 -mcmodel=medlow \
                       -nostdinc -isystem "$(${clangUnwrapped} -print-resource-dir)/include" \
-                      -Oz -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -fno-pie -mrelax \
+                      -std=c23 -Oz -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -fno-pie -mrelax \
                       -msave-restore -mllvm -enable-machine-outliner \
                       -ffixed-x24 -ffixed-x25 -ffixed-x26 -ffixed-x27 \
                       -ffixed-x28 -ffixed-x29 -ffixed-x30 -ffixed-x31 \
@@ -420,13 +452,13 @@
           hardenMask = 127;
         };
 
-        keyValidityCheck = pkgs.stdenv.mkDerivation {
+        keyValidityCheck = llvmPkgs.stdenv.mkDerivation {
           name = "pqc-ecc-ice40-key-validity-check";
-          src = self;
+          src = hdlSrc;
           hardeningDisable = [ "all" ];
           nativeBuildInputs = [
-            rustKernel
             pkgs.verilator
+            rustKernel
           ];
 
           buildPhase = ''
@@ -453,37 +485,47 @@
             cp "${bitstreamRv32Default}/fw_rom.hex" work/rv32_fw_00.hex
             cp "${bitstreamRv32Hardened}/fw_rom.hex" work/rv32_fw_7f.hex
 
-            verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "VM_PARALLEL_BUILDS=1" -Wall -O3 \
-              -CFLAGS "-O3 -DSIM_CPU_FREE -DMEM_WORDS_PARAM=1024" \
+
+            # shellcheck disable=SC2086
+            verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "${verilatorMakeFlags}" \
+              ${verilatorSvFlags} -O3 \
+              -CFLAGS "${verilatorCxxFlags} -DSIM_CPU_FREE -DMEM_WORDS_PARAM=1024" \
               --top-module pqc_ecc_ice40 \
               -GUSE_RV32=0 -GMEM_WORDS=1024 -GUCODE_WORDS=1536 -GHARDEN_MASK=0 \
               -GROM_HEX="\"work/circt_data_00.hex\"" -GUCODE_HEX="\"work/circt_ucode_00.hex\"" \
               --Mdir work/obj_c00 -o Vsim_c00 \
               work/crypto_alu.sv work/c00/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
 
-            verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "VM_PARALLEL_BUILDS=1" -Wall -O3 \
-              -CFLAGS "-O3 -DSIM_CPU_FREE -DMEM_WORDS_PARAM=1024" \
+            # shellcheck disable=SC2086
+            verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "${verilatorMakeFlags}" \
+              ${verilatorSvFlags} -O3 \
+              -CFLAGS "${verilatorCxxFlags} -DSIM_CPU_FREE -DMEM_WORDS_PARAM=1024" \
               --top-module pqc_ecc_ice40 \
               -GUSE_RV32=0 -GMEM_WORDS=1024 -GUCODE_WORDS=1792 -GHARDEN_MASK=127 \
               -GROM_HEX="\"work/circt_data_7f.hex\"" -GUCODE_HEX="\"work/circt_ucode_7f.hex\"" \
               --Mdir work/obj_c7f -o Vsim_c7f \
               work/crypto_alu.sv work/c7f/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
 
-            verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "VM_PARALLEL_BUILDS=1" -Wall -O3 \
-              -CFLAGS "-O3 -DMEM_WORDS_PARAM=2048" \
+            # shellcheck disable=SC2086
+            verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "${verilatorMakeFlags}" \
+              ${verilatorSvFlags} -O3 \
+              -CFLAGS "${verilatorCxxFlags} -DMEM_WORDS_PARAM=2048" \
               --top-module pqc_ecc_ice40 \
               -GUSE_RV32=1 -GMEM_WORDS=2048 -GHARDEN_MASK=0 \
               -GROM_HEX="\"work/rv32_fw_00.hex\"" \
               --Mdir work/obj_r00 -o Vsim_r00 \
               work/crypto_alu.sv work/c00/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
 
-            verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "VM_PARALLEL_BUILDS=1" -Wall -O3 \
-              -CFLAGS "-O3 -DMEM_WORDS_PARAM=2560" \
+            # shellcheck disable=SC2086
+            verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "${verilatorMakeFlags}" \
+              ${verilatorSvFlags} -O3 \
+              -CFLAGS "${verilatorCxxFlags} -DMEM_WORDS_PARAM=2560" \
               --top-module pqc_ecc_ice40 \
               -GUSE_RV32=1 -GMEM_WORDS=2560 -GHARDEN_MASK=127 \
               -GROM_HEX="\"work/rv32_fw_7f.hex\"" \
               --Mdir work/obj_r7f -o Vsim_r7f \
               work/crypto_alu.sv work/c00/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
+
 
             ml-dsa-87-kernel --gen-golden work/golden
             IV0="$(tr -d '\n ' < work/golden/seed.hex)"
@@ -553,6 +595,7 @@
             ./work/obj_r7f/Vsim_r7f --golden-dir work/golden --algo 4 --inject-math-fault 25000000 455 > work/fault_rv32_ecc.log 2>&1 &
             pids+=($!)
 
+
             for pid in "''${pids[@]}"; do
               wait "$pid"
             done
@@ -604,6 +647,7 @@
               test "$r0" = "$r2"
             done
 
+
             echo "=== Glitch & Computational Fault-Sensor Lockout Assertions ==="
             for flog in work/fault_*.log; do
               cat "$flog"
@@ -647,32 +691,29 @@
           rust-lint = rustLintCheck;
         };
 
-        devShells.default = pkgs.mkShell {
+        devShells.default = pkgs.mkShell.override { inherit (llvmPkgs) stdenv; } {
           packages = [
-            pkgs.cargo
+            llvmPkgs.clang-tools
+            llvmPkgs.clang
+            llvmPkgs.llvm
             pkgs.cargo-deny
             pkgs.circt
-            pkgs.clang-tools
-            pkgs.clang
-            pkgs.clippy
             pkgs.deadnix
             pkgs.dprint
-            pkgs.icestorm
             pkgs.iverilog
-            pkgs.llvm
             pkgs.nextpnr
             pkgs.nixfmt
-            pkgs.rustc
-            pkgs.rustfmt
             pkgs.shellcheck
             pkgs.shfmt
             pkgs.statix
             pkgs.taplo
-            treefmtBin
             pkgs.typos
             pkgs.verible
             pkgs.verilator
+            rustToolchain
+            pkgs.icestorm
             pkgs.yosys
+            treefmtBin
           ];
         };
       }
