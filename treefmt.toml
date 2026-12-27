@@ -30,4 +30,3 @@ includes = ["*.toml"]
 command = "verible-verilog-format"
 options = ["--inplace"]
 includes = ["rtl/*.sv"]
-excludes = ["rtl/*_circt.sv"]

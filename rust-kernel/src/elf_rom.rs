@@ -22,7 +22,7 @@ const R_RISCV_RELAX: u32 = 51;
 const SHF_ALLOC: u32 = 0x2;
 const SHF_EXECINSTR: u32 = 0x4;
 const SHT_SYMTAB: u32 = 2;
-const SHT_RELA: u32 = 4;
+const SHT_REL_ADDEND: u32 = 4;
 const SHT_NOBITS: u32 = 8;
 const SHN_ABS: u16 = 0xFFF1;
 
@@ -71,7 +71,7 @@ struct ElfSym {
 }
 
 #[derive(Clone, Copy)]
-struct ElfRela {
+struct ElfRelocAddend {
     offset: usize,
     rtype: u32,
     sym: usize,
@@ -208,7 +208,7 @@ fn parse_elf32(
 ) -> (
     Vec<SectionHeader>,
     Vec<ElfSym>,
-    BTreeMap<usize, Vec<ElfRela>>,
+    BTreeMap<usize, Vec<ElfRelocAddend>>,
 ) {
     assert!(
         data.len() >= 52 && &data[..4] == b"\x7fELF" && data[4] == 1 && data[5] == 1,
@@ -279,14 +279,14 @@ fn parse_elf32(
 
     let mut relas = BTreeMap::new();
     for s in &shdrs {
-        if s.sh_type == SHT_RELA {
+        if s.sh_type == SHT_REL_ADDEND {
             let target_sec = s.info;
             let mut entries = Vec::with_capacity(s.size / 12);
             for i in (0..s.size).step_by(12) {
                 let r_off = read_u32_le(&s.bytes, i) as usize;
                 let r_info = read_u32_le(&s.bytes, i + 4);
                 let r_add = i64::from(read_i32_le(&s.bytes, i + 8));
-                entries.push(ElfRela {
+                entries.push(ElfRelocAddend {
                     offset: r_off,
                     rtype: r_info & 0xFF,
                     sym: (r_info >> 8) as usize,
@@ -421,7 +421,7 @@ fn compute_maps(
 fn collect_relax_sites(
     ordered: &[usize],
     shdrs: &[SectionHeader],
-    relas: &BTreeMap<usize, Vec<ElfRela>>,
+    relas: &BTreeMap<usize, Vec<ElfRelocAddend>>,
 ) -> (RelaxMap, RelaxMap) {
     let mut call_sites: RelaxMap = BTreeMap::new();
     let mut hi20_sites: RelaxMap = BTreeMap::new();
@@ -434,7 +434,7 @@ fn collect_relax_sites(
             .filter(|r| r.rtype == R_RISCV_RELAX)
             .map(|r| r.offset)
             .collect();
-        let mut by_off: BTreeMap<usize, ElfRela> = BTreeMap::new();
+        let mut by_off: BTreeMap<usize, ElfRelocAddend> = BTreeMap::new();
         for &r in sec_relas {
             if r.rtype != R_RISCV_RELAX {
                 by_off.insert(r.offset, r);
@@ -611,7 +611,7 @@ fn materialize_relaxed_sections(
 fn apply_section_relocations(
     sec_idx: usize,
     buf: &mut [u8],
-    sec_relas: &[ElfRela],
+    sec_relas: &[ElfRelocAddend],
     syms: &[ElfSym],
     maps: &LayoutMaps,
     sites: &BTreeMap<usize, RelaxSite>,

@@ -103,7 +103,7 @@ icebox_vlog -d sg48 -p rtl/upduino_v3_1.pcf -c -n pqc_ecc_ice40 -s \
 
 VERILATOR_MAKEFLAGS="CXX=clang++ LINK=clang++ VM_PARALLEL_BUILDS=1"
 VERILATOR_SV_FLAGS=(--language 1800-2023 -Wall -O3)
-VERILATOR_CXX_BASE="-std=c++23 -O3 -Wno-unknown-warning-option"
+VERILATOR_CXX_BASE="-std=c++23 -O3"
 
 echo "[5/6] Run 7-algorithm parallel Verilator RTL simulation (17,881 output bytes)"
 rm -rf build/obj_rtl

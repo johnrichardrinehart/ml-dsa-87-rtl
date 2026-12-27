@@ -1,17 +1,10 @@
 // Cycle-driven C++ testbench for RV32IC+CIRCT, CPU-free CIRCT, and post-P&R netlists.
 // Supports golden comparison, arbitrary IV runs, and glitch/computational fault-injection tests.
-#ifdef __clang__
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Weverything"
-#endif
 #include "Vpqc_ecc_ice40.h"
 #ifndef POST_PNR
 #include "Vpqc_ecc_ice40___024root.h"
 #endif
 #include "verilated.h"
-#ifdef __clang__
-#pragma clang diagnostic pop
-#endif
 #ifndef MEM_WORDS_PARAM
 #define MEM_WORDS_PARAM 2048
 #endif

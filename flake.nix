@@ -39,24 +39,30 @@
           rustc = rustToolchain;
         };
 
+        verilator = (pkgs.verilator.override { inherit (llvmPkgs) stdenv; }).overrideAttrs {
+          doCheck = false;
+        };
+
         yosys = pkgs.yosys.overrideAttrs (old: {
-          patches = (old.patches or [ ]) ++ [ ./patches/yosys-ice40-cells-sim-wall.patch ];
+          patches = (old.patches or [ ]) ++ [
+            (pkgs.fetchpatch {
+              name = "yosys-ice40-cells-sim-wall.patch";
+              url = "https://github.com/johnrichardrinehart/yosys/commit/27326f5e575a4f670cb0b9621dbe20249b5a00ca.patch";
+              hash = "sha256-y0wcxX51dYLIbsAs+GfXolrGepbaHVV4pBtoHKVuM5o=";
+            })
+          ];
           doCheck = false;
         });
 
-        icestorm = pkgs.icestorm.overrideAttrs (old: {
-          version = "0-unstable-2026-12-11";
+        icestorm = pkgs.icestorm.overrideAttrs {
+          version = "0-unstable-2026-12-27";
           src = pkgs.fetchFromGitHub {
-            owner = "YosysHQ";
+            owner = "johnrichardrinehart";
             repo = "icestorm";
-            rev = "3e2956fe3bb7d216d3e796a3ad5e8e122b7ae1a7";
-            hash = "sha256-YNx0Koz1mA5+cycdmfArSkLUZZFmZIuJS/s9qRpp7KA=";
+            rev = "3e976e5fe9deb5ca8bacdc3a05f498dc89ba8641";
+            hash = "sha256-L81aiwGMYX41L8hD8PMbANFnQIzf3nzHNGsPPr76NJ8=";
           };
-          patchPhase = ''
-            ${old.patchPhase or ""}
-            patch -p1 < ${./patches/icestorm-icebox-vlog-wall.patch}
-          '';
-        });
+        };
 
         dprintMd = pkgs.writeShellScriptBin "dprint-md" ''
           set -euo pipefail
@@ -124,7 +130,7 @@
           buildPhase = ''
             runHook preBuild
             cargo clippy --offline --all-targets -- -D warnings
-            cargo deny --offline check bans licenses sources
+            cargo deny --offline check -D warnings bans licenses sources
             runHook postBuild
           '';
           installPhase = ''
@@ -132,12 +138,39 @@
           '';
         };
 
-        cWarnFlags = "-std=c23 -Werror -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wstrict-prototypes -Wundef -Wvla -fno-strict-overflow";
-        cxxWarnFlags = "-std=c++23 -Werror -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wundef";
-        tidyChecks = "bugprone-*,cert-*,clang-analyzer-*,misc-*,performance-*,portability-*,-bugprone-easily-swappable-parameters,-misc-no-recursion,-cert-err34-c";
+        cWarnFlags = pkgs.lib.escapeShellArgs [
+          "-std=c23"
+          "-Werror"
+          "-Wall"
+          "-Wextra"
+          "-Wpedantic"
+          "-Wconversion"
+          "-Wsign-conversion"
+          "-Wshadow"
+          "-Wstrict-prototypes"
+          "-Wundef"
+          "-Wvla"
+          "-fno-strict-overflow"
+        ];
+        cxxWarnFlags = pkgs.lib.escapeShellArgs [
+          "-std=c++23"
+          "-Werror"
+          "-Wall"
+          "-Wextra"
+          "-Wpedantic"
+          "-Wconversion"
+          "-Wsign-conversion"
+          "-Wshadow"
+          "-Wundef"
+        ];
+        tidyChecks = "bugprone-*,cert-*,clang-analyzer-*,misc-*,performance-*,portability-*";
         verilatorMakeFlags = "CXX=clang++ LINK=clang++ VM_PARALLEL_BUILDS=1";
-        verilatorSvFlags = "--language 1800-2023 -Wall";
-        verilatorCxxFlags = "-std=c++23 -O3 -Wno-unknown-warning-option";
+        verilatorSvFlags = pkgs.lib.escapeShellArgs [
+          "--language"
+          "1800-2023"
+          "-Wall"
+        ];
+        verilatorCxxFlags = "-std=c++23 -O3";
 
         lintCheck = llvmPkgs.stdenv.mkDerivation {
           name = "ml-dsa-87-rtl-lint-check";
@@ -155,8 +188,8 @@
             pkgs.taplo
             pkgs.typos
             pkgs.verible
-            pkgs.verilator
             rustKernel
+            verilator
             yosys
           ];
           buildPhase = ''
@@ -164,6 +197,37 @@
             HOME="$(mktemp -d)"
             export HOME
             TMP_LINT="$(mktemp -d)"
+
+            forbidden_configs=(
+              _typos.toml typos.toml .typos.toml
+              .rules.verible_lint .verible.filelist
+              .clang-tidy
+              statix.toml .statix.toml
+              .shellcheckrc
+              clippy.toml .clippy.toml
+            )
+            for cfg in "''${forbidden_configs[@]}"; do
+              if [[ -n "$(find . -name "$cfg" -print -quit)" ]]; then
+                echo "Global linter config file is forbidden (use inline waivers): $cfg" >&2
+                exit 1
+              fi
+            done
+            if grep -nPq '^\s*"?[e]xcludes?"?\s*[:=]' treefmt.toml dprint.json; then
+              echo "Global formatter/linter file exclusions are forbidden" >&2
+              exit 1
+            fi
+            if grep -nPq '=\s*"([a]llow|[w]arn)"' rust-kernel/Cargo.toml; then
+              echo "Global Cargo allow/warn lint overrides are forbidden (use inline attributes)" >&2
+              exit 1
+            fi
+            if grep -nPq '^\s*([s]kip|[s]kip-tree|[i]gnore)\s*=' rust-kernel/deny.toml; then
+              echo "Global cargo-deny skips or ignores are forbidden" >&2
+              exit 1
+            fi
+            if grep -nPq '[-]Wno-|[-]-exclude|[e]xtend-exclude|[-]-rules|[-]-waiver_files|[t]idyChecks\s*=\s*"[^"]*,-|[s]hellcheck\s+disable' flake.nix scripts/*.sh; then
+              echo "Global CLI linter exceptions or disabled rules are forbidden (use inline waivers)" >&2
+              exit 1
+            fi
 
             statix check .
             deadnix --fail .
@@ -173,7 +237,7 @@
             if (( ''${#toml_files[@]} > 0 )); then
               taplo check "''${toml_files[@]}"
             fi
-            typos --config _typos.toml .
+            typos --isolated .
 
             shellcheck --shell=bash scripts/*.sh
 
@@ -191,7 +255,7 @@
             ml-dsa-87-kernel --gen-golden "$TMP_LINT/golden"
 
             for cm in "-DHARDEN_MASK=0 -DMEM_TOP=8192u" "-DHARDEN_MASK=127 -DMEM_TOP=10240u"; do
-              # shellcheck disable=SC2086
+              read -ra cm_args <<< "$cm"
               ${clangUnwrapped} \
                 --target=riscv32-unknown-elf -march=rv32ic -mabi=ilp32 -mcmodel=medlow \
                 -nostdinc -isystem "$(${clangUnwrapped} -print-resource-dir)/include" \
@@ -199,17 +263,15 @@
                 -msave-restore -mllvm -enable-machine-outliner \
                 -ffixed-x24 -ffixed-x25 -ffixed-x26 -ffixed-x27 \
                 -ffixed-x28 -ffixed-x29 -ffixed-x30 -ffixed-x31 \
-                ${cWarnFlags} $cm -c fw/keygen_fw.c -o "$TMP_LINT/fw.o"
+                ${cWarnFlags} "''${cm_args[@]}" -c fw/keygen_fw.c -o "$TMP_LINT/fw.o"
 
-              # shellcheck disable=SC2086
               clang -O2 -DHOST_TEST -DGOLDEN_DIR="\"$TMP_LINT/golden\"" ${cWarnFlags} \
                 -fsanitize=address,undefined -fno-sanitize-recover=all \
-                $cm fw/keygen_fw.c -o "$TMP_LINT/host_fw"
+                "''${cm_args[@]}" fw/keygen_fw.c -o "$TMP_LINT/host_fw"
               "$TMP_LINT/host_fw"
 
-              # shellcheck disable=SC2086
               ${llvmPkgs.clang-tools}/bin/clang-tidy --warnings-as-errors='*' -checks='${tidyChecks}' \
-                fw/keygen_fw.c -- -DHOST_TEST -DGOLDEN_DIR="\"$TMP_LINT/golden\"" ${cWarnFlags} $cm
+                fw/keygen_fw.c -- -DHOST_TEST -DGOLDEN_DIR="\"$TMP_LINT/golden\"" ${cWarnFlags} "''${cm_args[@]}"
             done
 
             mkdir -p build
@@ -244,12 +306,11 @@
               --prettify-verilog \
               --export-verilog -o /dev/null > "$TMP_LINT/pqc_ecc_circt_core.sv"
 
-            verible-verilog-lint --rules_config=.rules.verible_lint rtl/*.sv
+            verible-verilog-lint rtl/*.sv
 
             JOBS="''${NIX_BUILD_CORES:-4}"
             CELLS_SIM="$(yosys-config --datdir)/ice40/cells_sim.v"
             iverilog -g2012 -t null "$CELLS_SIM"
-            # shellcheck disable=SC2086
             verilator --cc --build -j "$JOBS" -MAKEFLAGS "${verilatorMakeFlags}" \
               ${verilatorSvFlags} -O3 -CFLAGS "${verilatorCxxFlags}" \
               --Mdir "$TMP_LINT/vcells" "$CELLS_SIM"
@@ -259,8 +320,8 @@
               "-GUSE_RV32=0 -GMEM_WORDS=1024 -GUCODE_WORDS=1792 -GHARDEN_MASK=127" \
               "-GUSE_RV32=1 -GMEM_WORDS=2048 -GHARDEN_MASK=0" \
               "-GUSE_RV32=1 -GMEM_WORDS=2560 -GHARDEN_MASK=127"; do
-              # shellcheck disable=SC2086
-              verilator --lint-only ${verilatorSvFlags} --top-module pqc_ecc_ice40 $vflags \
+              read -ra vf_args <<< "$vflags"
+              verilator --lint-only ${verilatorSvFlags} --top-module pqc_ecc_ice40 "''${vf_args[@]}" \
                 "$TMP_LINT/crypto_alu.sv" "$TMP_LINT/pqc_ecc_circt_core.sv" rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv
             done
             yosys -q -p \
@@ -274,18 +335,19 @@
                chparam -set USE_RV32 1 -set MEM_WORDS 2560 -set HARDEN_MASK 127 -set ROM_HEX \"build/fw_rom.hex\" pqc_ecc_ice40; \
                hierarchy -check -top pqc_ecc_ice40; proc; check -assert; scc -expect 0"
 
-            # shellcheck disable=SC2086
             verilator --cc ${verilatorSvFlags} --top-module pqc_ecc_ice40 --Mdir "$TMP_LINT/vobj" \
               "$TMP_LINT/crypto_alu.sv" "$TMP_LINT/pqc_ecc_circt_core.sv" rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv
             VROOT="$(verilator --getenv VERILATOR_ROOT)"
             for cxm in "" "-DPOST_PNR" "-DSIM_CPU_FREE"; do
-              # shellcheck disable=SC2086
-              clang++ -c ${cxxWarnFlags} $cxm \
-                -I"$VROOT/include" -I"$VROOT/include/vltstd" -I"$TMP_LINT/vobj" \
+              cxm_args=()
+              if [[ -n "$cxm" ]]; then
+                cxm_args=("$cxm")
+              fi
+              clang++ -c ${cxxWarnFlags} "''${cxm_args[@]}" \
+                -isystem "$VROOT/include" -isystem "$VROOT/include/vltstd" -isystem "$TMP_LINT/vobj" \
                 rtl/sim_main.cpp -o "$TMP_LINT/sim_main.o"
-              # shellcheck disable=SC2086
               ${llvmPkgs.clang-tools}/bin/clang-tidy --warnings-as-errors='*' -checks='${tidyChecks}' \
-                rtl/sim_main.cpp -- ${cxxWarnFlags} $cxm \
+                rtl/sim_main.cpp -- ${cxxWarnFlags} "''${cxm_args[@]}" \
                 -isystem "$VROOT/include" -isystem "$VROOT/include/vltstd" -isystem "$TMP_LINT/vobj"
             done
             runHook postBuild
@@ -485,8 +547,8 @@
           hardeningDisable = [ "all" ];
           nativeBuildInputs = [
             icestorm
-            pkgs.verilator
             rustKernel
+            verilator
             yosys
           ];
 
@@ -519,7 +581,6 @@
               work/unpacked.asc > work/post_pnr/pqc_ecc_ice40.v
             CELLS_SIM="$(yosys-config --datdir)/ice40/cells_sim.v"
 
-            # shellcheck disable=SC2086
             verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "${verilatorMakeFlags}" \
               ${verilatorSvFlags} -O3 \
               -CFLAGS "${verilatorCxxFlags} -DSIM_CPU_FREE -DMEM_WORDS_PARAM=1024" \
@@ -529,7 +590,6 @@
               --Mdir work/obj_c00 -o Vsim_c00 \
               work/crypto_alu.sv work/c00/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
 
-            # shellcheck disable=SC2086
             verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "${verilatorMakeFlags}" \
               ${verilatorSvFlags} -O3 \
               -CFLAGS "${verilatorCxxFlags} -DSIM_CPU_FREE -DMEM_WORDS_PARAM=1024" \
@@ -539,7 +599,6 @@
               --Mdir work/obj_c7f -o Vsim_c7f \
               work/crypto_alu.sv work/c7f/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
 
-            # shellcheck disable=SC2086
             verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "${verilatorMakeFlags}" \
               ${verilatorSvFlags} -O3 \
               -CFLAGS "${verilatorCxxFlags} -DMEM_WORDS_PARAM=2048" \
@@ -549,7 +608,6 @@
               --Mdir work/obj_r00 -o Vsim_r00 \
               work/crypto_alu.sv work/c00/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
 
-            # shellcheck disable=SC2086
             verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "${verilatorMakeFlags}" \
               ${verilatorSvFlags} -O3 \
               -CFLAGS "${verilatorCxxFlags} -DMEM_WORDS_PARAM=2560" \
@@ -559,7 +617,6 @@
               --Mdir work/obj_r7f -o Vsim_r7f \
               work/crypto_alu.sv work/c00/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
 
-            # shellcheck disable=SC2086
             verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "${verilatorMakeFlags}" \
               ${verilatorSvFlags} -O3 \
               -CFLAGS "${verilatorCxxFlags} -DPOST_PNR" \
@@ -760,9 +817,9 @@
             pkgs.taplo
             pkgs.typos
             pkgs.verible
-            pkgs.verilator
             rustToolchain
             treefmtBin
+            verilator
             yosys
           ];
         };

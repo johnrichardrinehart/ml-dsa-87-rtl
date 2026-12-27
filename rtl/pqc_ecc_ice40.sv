@@ -32,28 +32,28 @@ module pqc_ecc_ice40 #(
     output reg        done,
     output wire       fault
 );
-  localparam integer ADDR_W              = $clog2(MEM_WORDS);
-  localparam bit     HARDEN_CT_TIMING    = (HARDEN_MASK & 32'h01) != 0;
-  localparam bit     HARDEN_MAC_POWER    = (HARDEN_MASK & 32'h02) != 0;
-  localparam bit     HARDEN_ECC_BLIND    = (HARDEN_MASK & 32'h04) != 0;
-  localparam bit     HARDEN_BOOL_MASK    = (HARDEN_MASK & 32'h08) != 0;
-  localparam bit     HARDEN_ARITH_MASK   = (HARDEN_MASK & 32'h10) != 0;
-  localparam bit     HARDEN_GLITCH_SENSE = (HARDEN_MASK & 32'h20) != 0;
-  localparam bit     HARDEN_FAULT_CHECK  = (HARDEN_MASK & 32'h40) != 0;
-  localparam bit     HAS_MASK_LFSR       = HARDEN_BOOL_MASK || HARDEN_ARITH_MASK;
-  localparam bit     HAS_FAULT_LOCKOUT   = HARDEN_GLITCH_SENSE || HARDEN_FAULT_CHECK;
-  localparam integer CANARY_STAGES       = 16;
+  localparam integer AddrW             = $clog2(MEM_WORDS);
+  localparam bit     HardenCtTiming    = (HARDEN_MASK & 32'h01) != 0;
+  localparam bit     HardenMacPower    = (HARDEN_MASK & 32'h02) != 0;
+  localparam bit     HardenEccBlind    = (HARDEN_MASK & 32'h04) != 0;
+  localparam bit     HardenBoolMask    = (HARDEN_MASK & 32'h08) != 0;
+  localparam bit     HardenArithMask   = (HARDEN_MASK & 32'h10) != 0;
+  localparam bit     HardenGlitchSense = (HARDEN_MASK & 32'h20) != 0;
+  localparam bit     HardenFaultCheck  = (HARDEN_MASK & 32'h40) != 0;
+  localparam bit     HasMaskLfsr       = HardenBoolMask || HardenArithMask;
+  localparam bit     HasFaultLockout   = HardenGlitchSense || HardenFaultCheck;
+  localparam integer CanaryStages      = 16;
 
-  reg  [       4:0] seed_idx;
-  reg               busy_latched;
-  reg  [       2:0] algo_latched;
+  reg  [      4:0] seed_idx;
+  reg              busy_latched;
+  reg  [      2:0] algo_latched;
 
-  wire [ADDR_W-1:0] ebr_addr;
-  wire [       3:0] ebr_wstrb;
-  wire [      31:0] ebr_wdata;
-  reg  [      31:0] mem_rdata;
+  wire [AddrW-1:0] ebr_addr;
+  wire [      3:0] ebr_wstrb;
+  wire [     31:0] ebr_wdata;
+  reg  [     31:0] mem_rdata;
 
-  (* no_rw_check *)reg  [      31:0] mem          [MEM_WORDS];
+  (* no_rw_check *)reg  [     31:0] mem          [MEM_WORDS];
   initial $readmemh(ROM_HEX, mem);
 
   always @(posedge clk) begin
@@ -66,7 +66,7 @@ module pqc_ecc_ice40 #(
 
   wire [31:0] lfsr_rdata;
   generate
-    if (HAS_MASK_LFSR) begin : gen_mask_lfsr
+    if (HasMaskLfsr) begin : gen_mask_lfsr
       reg  [31:0] lfsr_q;
       wire [31:0] lfsr_poly = lfsr_q[0] ? 32'h8020_0003 : 32'h0000_0000;
       wire [31:0] lfsr_step = {1'b0, lfsr_q[31:1]} ^ lfsr_poly;
@@ -90,15 +90,15 @@ module pqc_ecc_ice40 #(
 
   wire       glitch_trig;
   generate
-    if (HARDEN_GLITCH_SENSE) begin : gen_glitch_sensor
-      reg                    canary_armed;
-      reg                    canary_launch;
-      reg                    canary_trip_q;
-      wire [CANARY_STAGES:0] canary_net;
+    if (HardenGlitchSense) begin : gen_glitch_sensor
+      reg                   canary_armed;
+      reg                   canary_launch;
+      reg                   canary_trip_q;
+      wire [CanaryStages:0] canary_net;
       assign canary_net[0] = canary_launch;
 
       genvar gi;
-      for (gi = 0; gi < CANARY_STAGES; gi = gi + 1) begin : gen_canary_lut
+      for (gi = 0; gi < CanaryStages; gi = gi + 1) begin : gen_canary_lut
 `ifdef SYNTHESIS
         (* keep *) SB_LUT4 #(
             .LUT_INIT(16'hAAAA)
@@ -127,7 +127,7 @@ module pqc_ecc_ice40 #(
         end else begin
           canary_armed  <= 1'b1;
           canary_launch <= ~canary_launch;
-          if (canary_armed && (canary_net[CANARY_STAGES] != canary_launch)) canary_trip_q <= 1'b1;
+          if (canary_armed && (canary_net[CanaryStages] != canary_launch)) canary_trip_q <= 1'b1;
           if (start && !busy_latched) begin
             busy_latched_n <= 1'b0;
             algo_latched_n <= ~algo_sel;
@@ -150,8 +150,8 @@ module pqc_ecc_ice40 #(
   wire fault_locked;
   wire fault_q_wire;
   generate
-    if (HAS_FAULT_LOCKOUT) begin : gen_fault_lockout
-      wire fault_trig_any = glitch_trig || (HARDEN_FAULT_CHECK && core_fault_trig);
+    if (HasFaultLockout) begin : gen_fault_lockout
+      wire fault_trig_any = glitch_trig || (HardenFaultCheck && core_fault_trig);
       reg  fault_q;
       always @(posedge clk) begin
         if (rst) fault_q <= 1'b0;
@@ -187,7 +187,7 @@ module pqc_ecc_ice40 #(
       if (core_key_valid) begin
         key_valid <= 1'b1;
         key_byte  <= core_key_byte;
-      end else if (!USE_RV32 && HARDEN_MAC_POWER && seed_we && start) begin
+      end else if (!USE_RV32 && HardenMacPower && seed_we && start) begin
         // Unreachable during valid protocol; preserves all 72 shadow MAC FFs in synthesis.
         key_byte[0] <= dummy_keep_bit;
       end
@@ -205,7 +205,7 @@ module pqc_ecc_ice40 #(
       wire [2:0] mmio_addr;
       wire [31:0] mmio_wdata;
       wire is_ctrl = (mmio_addr == 3'd0);
-      wire is_lfsr = HAS_MASK_LFSR && (mmio_addr == 3'd7);
+      wire is_lfsr = HasMaskLfsr && (mmio_addr == 3'd7);
       wire alu_cmd_valid = mmio_valid && !is_ctrl && !is_lfsr;
       wire [31:0] alu_rdata;
       wire alu_busy;
@@ -221,9 +221,9 @@ module pqc_ecc_ice40 #(
 
       tiny_rv32 #(
           .MEM_WORDS          (MEM_WORDS),
-          .HARDEN_CT_TIMING   (HARDEN_CT_TIMING),
-          .HARDEN_GLITCH_SENSE(HARDEN_GLITCH_SENSE),
-          .ADDR_W             (ADDR_W)
+          .HARDEN_CT_TIMING   (HardenCtTiming),
+          .HARDEN_GLITCH_SENSE(HardenGlitchSense),
+          .ADDR_W             (AddrW)
       ) u_cpu (
           .clk       (clk),
           .rst       (rst || seed_we || fault_q_wire),
@@ -246,7 +246,7 @@ module pqc_ecc_ice40 #(
       crypto_alu u_crypto_alu (
           .clk             (clk),
           .rst             (rst || fault_q_wire),
-          .harden_mac_power(HARDEN_MAC_POWER),
+          .harden_mac_power(HardenMacPower),
           .cmd_valid       (alu_cmd_valid && !fault_q_wire),
           .cmd_we          (mmio_we),
           .cmd_addr        (mmio_addr),
@@ -266,7 +266,7 @@ module pqc_ecc_ice40 #(
         ucode_rdata <= ucode_mem[circt_ucode_addr];
       end
 
-      assign ebr_addr       = circt_data_addr[ADDR_W-1:0];
+      assign ebr_addr       = circt_data_addr[AddrW-1:0];
       assign core_cpu_trap  = 1'b0;
       assign dummy_keep_bit = ^circt_dummy_obs;
 
@@ -281,12 +281,12 @@ module pqc_ecc_ice40 #(
           .ucode_rdata      (ucode_rdata),
           .mem_rdata        (mem_rdata),
           .lfsr_in          (lfsr_rdata),
-          .harden_ct_timing (HARDEN_CT_TIMING),
-          .harden_mac_power (HARDEN_MAC_POWER),
-          .harden_ecc_blind (HARDEN_ECC_BLIND),
-          .harden_bool_mask (HARDEN_BOOL_MASK),
-          .harden_arith_mask(HARDEN_ARITH_MASK),
-          .harden_fault_chk (HARDEN_FAULT_CHECK),
+          .harden_ct_timing (HardenCtTiming),
+          .harden_mac_power (HardenMacPower),
+          .harden_ecc_blind (HardenEccBlind),
+          .harden_bool_mask (HardenBoolMask),
+          .harden_arith_mask(HardenArithMask),
+          .harden_fault_chk (HardenFaultCheck),
           .ucode_addr       (circt_ucode_addr),
           .mem_addr         (circt_data_addr),
           .mem_wstrb        (ebr_wstrb),

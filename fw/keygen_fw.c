@@ -82,12 +82,14 @@ static inline uint32_t alu_pop_word(void) {
     hw_acc_top = 0;
     return lo;
 }
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 static inline void host_mem_set(void *dst, uint8_t c, size_t n) {
     uint8_t *p = (uint8_t *)dst;
     while (n--) {
         *p++ = c;
     }
 }
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 static inline void host_mem_copy(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
@@ -187,6 +189,7 @@ static AINLINE uint32_t ct_mask_u32(uint32_t cond) {
 }
 
 #if H_CT || H_ARITH
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 static NOINLINE void ct_select_words(uint32_t *dst, const uint32_t *src, uint32_t cond,
                                      uint32_t n) {
     uint32_t m = ct_mask_u32(cond);
@@ -234,7 +237,7 @@ static NOINLINE int32_t alu_mont_mul_q(int32_t a, int32_t b) {
 
 static NOINLINE void emit_buf(const uint8_t *p, uint32_t n) {
     while (n--) {
-        mmio_emit_byte(*p++); // NOLINT(clang-analyzer-optin.core.FixedAddressDereference)
+        mmio_emit_byte(*p++); // NOLINT(clang-analyzer-*.FixedAddressDereference)
     }
 }
 
@@ -405,6 +408,7 @@ static NOINLINE void keccak_f1600(uint32_t st[50]) {
     }
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 static inline void sponge_xor_byte(sponge_t *sp, uint8_t pos, uint8_t val) {
     uint32_t upos = pos;
     sp->st[upos >> 2u] ^= (uint32_t)val << ((upos & 3u) << 3u);
@@ -436,13 +440,14 @@ static NOINLINE uint8_t sponge_squeeze_byte(sponge_t *sp) {
     return b;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 static NOINLINE void sponge_init_absorb(uint8_t rate, const uint8_t *buf, uint32_t len, uint8_t b0,
                                         int b1) {
     mem_zero(&ws.work_sp, sizeof(sponge_t));
     ws.work_sp.rate = rate;
     for (uint32_t i = 0; i < len; i++) {
         sponge_absorb_byte(&ws.work_sp,
-                           buf[i]); // NOLINT(clang-analyzer-optin.core.FixedAddressDereference)
+                           buf[i]); // NOLINT(clang-analyzer-*.FixedAddressDereference)
     }
 #if H_BOOL
     if (buf == ws.dsa.expanded + 32) {
@@ -466,6 +471,7 @@ static NOINLINE int32_t get_poly24(const uint8_t *p, uint32_t idx) {
     return (int32_t)((uint32_t)p[o] | ((uint32_t)p[o + 1u] << 8u) | ((uint32_t)p[o + 2u] << 16u));
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 static NOINLINE void set_poly24(uint8_t *p, uint32_t idx, int32_t v) {
     v += (int32_t)((uint32_t)MLDSA_Q & ct_mask_u32(v < 0));
     v -= (int32_t)((uint32_t)MLDSA_Q & ct_mask_u32(v >= MLDSA_Q));
@@ -511,6 +517,7 @@ static NOINLINE void poly_ntt_unified(uint8_t *p, int inv) {
     }
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 static NOINLINE void bp_push(uint32_t val, uint32_t width) {
     ws.dsa.bp.buf |= (val << ws.dsa.bp.bits);
     ws.dsa.bp.bits += width;
@@ -716,8 +723,10 @@ static NOINLINE uint32_t big_is_zero(const uint32_t *a, uint32_t L) {
     return acc == 0u;
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 static NOINLINE uint32_t big_add_sub(uint32_t *dst, const uint32_t *a, const uint32_t *b,
                                      uint32_t L, int sub) {
+    // NOLINTEND(bugprone-easily-swappable-parameters)
     uint32_t c = 0;
     for (uint32_t i = 0; i < L; i++) {
         uint32_t ai = a[i], bi = b[i];
@@ -760,6 +769,7 @@ static NOINLINE void mod_sub(uint32_t *dst, const uint32_t *a, const uint32_t *b
 #endif
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 static NOINLINE void big_mul_raw(uint32_t *out, const uint32_t *a, const uint32_t *b, uint32_t L) {
     alu_zero_acc();
     uint32_t top = L << 1u;
@@ -775,6 +785,7 @@ static NOINLINE void big_mul_raw(uint32_t *out, const uint32_t *a, const uint32_
     }
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 static NOINLINE void mont_mul(uint32_t *dst, const uint32_t *a, const uint32_t *b, uint32_t L,
                               uint32_t p0_inv) {
     uint32_t *T = ws.ecc.prod;
@@ -825,6 +836,7 @@ static NOINLINE uint32_t *ecc_reg(uint32_t r) {
     return &ws.ecc.R[r16 + r];
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 static NOINLINE uint32_t scalar_bit(const uint32_t *a, int bmasked, int bit) {
     uint32_t w = (uint32_t)bit >> 5u, sh = (uint32_t)bit & 31u;
     uint32_t b = (a[w] >> sh) & 1u;
@@ -1006,11 +1018,12 @@ static const uint16_t PROG_FROM_MONT[] = {
 static const uint8_t SMALL_PRIMES[8] = {2, 3, 5, 7, 11, 13, 17, 19};
 static const uint32_t SIGMA_SPEC[4] = {0x01070801u, 0x01063d13u, 0x0029120eu, 0x0027221cu};
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 static NOINLINE void big_from_be(uint32_t *dst, const uint8_t *be, uint32_t blen, uint32_t L) {
     mem_zero(dst, L << 2u);
     for (int j = (int)blen - 1; j >= 0; j--) {
         uint32_t uj = (uint32_t)j;
-        uint32_t b = be ? *be++ // NOLINT(clang-analyzer-optin.core.FixedAddressDereference)
+        uint32_t b = be ? *be++ // NOLINT(clang-analyzer-*.FixedAddressDereference)
                         : sponge_squeeze_byte(&ws.work_sp);
         dst[uj >> 2u] |= b << ((uj & 3u) << 3u);
     }

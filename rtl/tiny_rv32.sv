@@ -23,19 +23,19 @@ module tiny_rv32 #(
     input  wire              alu_busy,
     output wire              cpu_trap
 );
-  localparam logic   [       2:0] S_IF0       = 3'd0;
-  localparam logic   [       2:0] S_IF1       = 3'd1;
-  localparam logic   [       2:0] S_IF2       = 3'd2;
-  localparam logic   [       2:0] S_RS1       = 3'd3;
-  localparam logic   [       2:0] S_EXEC      = 3'd4;
-  localparam logic   [       2:0] S_LOAD_WB   = 3'd5;
-  localparam logic   [       2:0] S_ALU_WAIT  = 3'd6;
-  localparam logic   [       2:0] S_SHIFT     = 3'd7;
+  localparam logic   [       2:0] StIf0       = 3'd0;
+  localparam logic   [       2:0] StIf1       = 3'd1;
+  localparam logic   [       2:0] StIf2       = 3'd2;
+  localparam logic   [       2:0] StRs1       = 3'd3;
+  localparam logic   [       2:0] StExec      = 3'd4;
+  localparam logic   [       2:0] StLoadWb    = 3'd5;
+  localparam logic   [       2:0] StAluWait   = 3'd6;
+  localparam logic   [       2:0] StShift     = 3'd7;
 
-  localparam integer              REG_BASE_I  = MEM_WORDS - 32;
-  localparam integer              SEED_BASE_I = MEM_WORDS - 8;
-  localparam logic   [ADDR_W-1:0] REG_BASE    = REG_BASE_I     [ADDR_W-1:0];
-  localparam logic   [ADDR_W-1:0] SEED_BASE   = SEED_BASE_I    [ADDR_W-1:0];
+  localparam integer              RegBaseInt  = MEM_WORDS - 32;
+  localparam integer              SeedBaseInt = MEM_WORDS - 8;
+  localparam logic   [ADDR_W-1:0] RegBase     = RegBaseInt     [ADDR_W-1:0];
+  localparam logic   [ADDR_W-1:0] SeedBase    = SeedBaseInt    [ADDR_W-1:0];
 
   reg [       2:0] state;
   reg [ADDR_W+1:1] pc;
@@ -46,7 +46,7 @@ module tiny_rv32 #(
 
   function automatic [ADDR_W-1:0] reg_addr(input logic [4:0] r);
     begin
-      reg_addr = {REG_BASE[ADDR_W-1:5], r};
+      reg_addr = {RegBase[ADDR_W-1:5], r};
     end
   endfunction
 
@@ -210,12 +210,12 @@ module tiny_rv32 #(
   wire [ADDR_W+1:1] imm_j = {ir[ADDR_W+1:12], ir[20], ir[30:21]};
 
   wire [ADDR_W+1:0] pc_bytes = {pc, 1'b0};
-  wire [ADDR_W+1:0] pc_step  = ((state == S_IF1) || inst_is_rvc)
+  wire [ADDR_W+1:0] pc_step  = ((state == StIf1) || inst_is_rvc)
         ? {{(ADDR_W){1'b0}}, 2'd2}
         : {{(ADDR_W-1){1'b0}}, 3'd4};
   wire [ADDR_W+1:0] seq_pc = pc_bytes + pc_step;
 
-  // EBR word REG_BASE holds x0, initialized to 32'd0 and write-protected by rd_nz.
+  // EBR word RegBase holds x0, initialized to 32'd0 and write-protected by rd_nz.
   wire [31:0] v1 = rs1_val;
   wire [31:0] v2 = mem_rdata;
 
@@ -317,31 +317,31 @@ module tiny_rv32 #(
   wire valid_exec_op = (opcode == 7'h37) || (opcode == 7'h6f) || (opcode == 7'h67)
                       || (opcode == 7'h63) || (opcode == 7'h03) || (opcode == 7'h23)
                       || (opcode == 7'h13) || (opcode == 7'h33);
-  wire pc_oob_trap = (pc[ADDR_W+1:2] >= REG_BASE);
-  wire rvc_zero_trap = (state == S_IF1) && !seed_we && (if1_hw == 16'h0000);
-  wire bad_op_trap = (state == S_EXEC) && !seed_we && !valid_exec_op;
+  wire pc_oob_trap = (pc[ADDR_W+1:2] >= RegBase);
+  wire rvc_zero_trap = (state == StIf1) && !seed_we && (if1_hw == 16'h0000);
+  wire bad_op_trap = (state == StExec) && !seed_we && !valid_exec_op;
   assign cpu_trap = HARDEN_GLITCH_SENSE ? (pc_oob_trap || rvc_zero_trap || bad_op_trap) : 1'b0;
 
   always_comb begin
     mem_addr = pc[ADDR_W+1:2];
     mem_wstrb = 4'b0000;
     mem_wdata  = (seed_we || is_store) ? st_data
-                   : (state == S_LOAD_WB)  ? ld_val
-                   : (state == S_SHIFT)    ? rs1_val
+                   : (state == StLoadWb)  ? ld_val
+                   : (state == StShift)   ? rs1_val
                    : exec_wb;
     mmio_valid = 1'b0;
     mmio_we = 1'b0;
 
     if (seed_we) begin
-      mem_addr  = {SEED_BASE[ADDR_W-1:3], seed_idx[4:2]};
+      mem_addr  = {SeedBase[ADDR_W-1:3], seed_idx[4:2]};
       mem_wstrb = st_strb;
     end else begin
       case (state)
-        S_IF0:   mem_addr = pc[ADDR_W+1:2];
-        S_IF1:   mem_addr = if1_split32 ? seq_pc[ADDR_W+1:2] : reg_addr(if1_ir[19:15]);
-        S_IF2:   mem_addr = reg_addr(if2_ir[19:15]);
-        S_RS1:   mem_addr = reg_addr(rs2);
-        S_EXEC: begin
+        StIf0:   mem_addr = pc[ADDR_W+1:2];
+        StIf1:   mem_addr = if1_split32 ? seq_pc[ADDR_W+1:2] : reg_addr(if1_ir[19:15]);
+        StIf2:   mem_addr = reg_addr(if2_ir[19:15]);
+        StRs1:   mem_addr = reg_addr(rs2);
+        StExec: begin
           case (opcode)
             7'h37, 7'h6f, 7'h67: begin
               mem_addr  = reg_addr(rd);
@@ -381,15 +381,15 @@ module tiny_rv32 #(
             default: ;
           endcase
         end
-        S_SHIFT: begin
+        StShift: begin
           mem_addr = reg_addr(rd);
           if (sh_done) mem_wstrb = rd_nz ? 4'b1111 : 4'b0000;
         end
-        S_LOAD_WB: begin
+        StLoadWb: begin
           mem_addr  = reg_addr(rd);
           mem_wstrb = rd_nz ? 4'b1111 : 4'b0000;
         end
-        S_ALU_WAIT: begin
+        StAluWait: begin
           mem_addr = alu_busy ? reg_addr(rs2) : pc[ADDR_W+1:2];
         end
         default: ;
@@ -399,7 +399,7 @@ module tiny_rv32 #(
 
   always @(posedge clk) begin
     if (rst) begin
-      state       <= S_IF0;
+      state       <= StIf0;
       pc          <= {(ADDR_W + 1) {1'b0}};
       ir          <= 32'h00000013;
       inst_is_rvc <= 1'b0;
@@ -407,53 +407,53 @@ module tiny_rv32 #(
       sh_rem      <= 5'd0;
     end else begin
       case (state)
-        S_IF0:   state <= S_IF1;
-        S_IF1: begin
+        StIf0:   state <= StIf1;
+        StIf1: begin
           if (if1_split32) begin
             ir[15:0] <= if1_hw;
-            state    <= S_IF2;
+            state    <= StIf2;
           end else begin
             ir          <= if1_ir;
             inst_is_rvc <= if1_is_rvc;
-            state       <= S_RS1;
+            state       <= StRs1;
           end
         end
-        S_IF2: begin
+        StIf2: begin
           ir          <= if2_ir;
           inst_is_rvc <= 1'b0;
-          state       <= S_RS1;
+          state       <= StRs1;
         end
-        S_RS1: begin
+        StRs1: begin
           rs1_val <= mem_rdata;
-          state   <= S_EXEC;
+          state   <= StExec;
         end
-        S_EXEC: begin
+        StExec: begin
           case (opcode)
             7'h6f: begin
               pc <= pc_rel_tgt;
-              state <= S_IF0;
+              state <= StIf0;
             end
             7'h67: begin
               pc <= eff_addr[ADDR_W+1:1];
-              state <= S_IF0;
+              state <= StIf0;
             end
             7'h63: begin
               pc <= br_target;
-              state <= S_IF1;
+              state <= StIf1;
             end
             7'h03: begin
               if (is_mmio) begin
                 pc    <= seq_pc[ADDR_W+1:1];
-                state <= S_IF0;
+                state <= StIf0;
               end else begin
                 rs1_val[1:0] <= eff_addr[1:0];
-                state        <= S_LOAD_WB;
+                state        <= StLoadWb;
               end
             end
             7'h23: begin
               pc <= seq_pc[ADDR_W+1:1];
-              if (is_mmio) state <= (eff_addr[4:2] == 3'd0) ? S_IF1 : S_ALU_WAIT;
-              else state <= S_IF0;
+              if (is_mmio) state <= (eff_addr[4:2] == 3'd0) ? StIf1 : StAluWait;
+              else state <= StIf0;
             end
             default: begin
               if (is_shift_op && !exec_sh0) begin
@@ -464,18 +464,18 @@ module tiny_rv32 #(
                 end else begin
                   ir[24:20] <= 5'd0;
                 end
-                state <= S_SHIFT;
+                state <= StShift;
               end else begin
                 pc    <= seq_pc[ADDR_W+1:1];
-                state <= S_IF0;
+                state <= StIf0;
               end
             end
           endcase
         end
-        S_SHIFT: begin
+        StShift: begin
           if (sh_done) begin
             pc    <= seq_pc[ADDR_W+1:1];
-            state <= S_IF0;
+            state <= StIf0;
           end else begin
             if (HARDEN_CT_TIMING) sh_rem <= sh_rem - 5'd1;
             if (rs2 != 5'd0) begin
@@ -484,14 +484,14 @@ module tiny_rv32 #(
             end
           end
         end
-        S_LOAD_WB: begin
+        StLoadWb: begin
           pc    <= seq_pc[ADDR_W+1:1];
-          state <= S_IF0;
+          state <= StIf0;
         end
-        S_ALU_WAIT: begin
-          if (!alu_busy) state <= S_IF1;
+        StAluWait: begin
+          if (!alu_busy) state <= StIf1;
         end
-        default: state <= S_IF0;
+        default: state <= StIf0;
       endcase
     end
   end

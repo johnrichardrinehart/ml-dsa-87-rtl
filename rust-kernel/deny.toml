@@ -1,20 +1,19 @@
-[licenses]
-allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0"]
-confidence-threshold = 0.8
+[graph]
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-apple-darwin",
+  "aarch64-apple-darwin",
+]
 
-[licenses.private]
-ignore = true
+[licenses]
+allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+confidence-threshold = 0.8
 
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
 highlight = "all"
-skip = [
-  { crate = "hax-lib@0.3.7", reason = "core-models 0.0.7 depends on hax-lib 0.3 while libcrux-ml-dsa 0.0.13 uses hax-lib 0.4" },
-  { crate = "hax-lib-macros@0.3.7", reason = "transitive proc-macro dependency of hax-lib 0.3.7" },
-  { crate = "hax-lib-macros-types@0.3.7", reason = "transitive proc-macro support crate of hax-lib 0.3.7" },
-  { crate = "syn@2.0.119", reason = "hax-lib-macros 0.4.2 depends on syn 2 while libcrux-macros 0.0.5 and serde_derive 1.0.230 use syn 3" },
-]
 
 [sources]
 unknown-registry = "deny"
