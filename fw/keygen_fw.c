@@ -1,11 +1,25 @@
 // Freestanding RV32IC firmware for ML-DSA-44/65/87, Ed25519, P-256, P-384, and P-521 keygen.
-// Supports build-time side-channel hardening via -DSC_HARDENED=1 (default 0).
+// HARDEN_MASK selects orthogonal hardening features via individual bit flags (0x00 .. 0x7F).
 #include <stddef.h>
 #include <stdint.h>
 
-#ifndef SC_HARDENED
-#define SC_HARDENED 0
+#ifndef HARDEN_MASK
+#define HARDEN_MASK 0
 #endif
+
+#define HARDEN_CT_TIMING (1u << 0u)    // 0x01: branchless reductions and fixed-length scalar loops
+#define HARDEN_MAC_POWER (1u << 1u)    // 0x02: shadow 72-bit MAC carry balance (RTL)
+#define HARDEN_ECC_BLIND (1u << 2u)    // 0x04: Coron projective coordinate randomization
+#define HARDEN_BOOL_MASK (1u << 3u)    // 0x08: two-share Boolean masking of seeds and scalars
+#define HARDEN_ARITH_MASK (1u << 4u)   // 0x10: two-share arithmetic masking of NTT polys/scalars
+#define HARDEN_GLITCH_SENSE (1u << 5u) // 0x20: LUT delay-line canary and state glitch sensors (RTL)
+#define HARDEN_FAULT_CHECK (1u << 6u)  // 0x40: on-chip curve-equation, DMR, and counter checks
+
+#define H_CT ((((HARDEN_MASK) + 0u) & HARDEN_CT_TIMING) != 0u)
+#define H_BLIND ((((HARDEN_MASK) + 0u) & HARDEN_ECC_BLIND) != 0u)
+#define H_BOOL ((((HARDEN_MASK) + 0u) & HARDEN_BOOL_MASK) != 0u)
+#define H_ARITH ((((HARDEN_MASK) + 0u) & HARDEN_ARITH_MASK) != 0u)
+#define H_FAULT ((((HARDEN_MASK) + 0u) & HARDEN_FAULT_CHECK) != 0u)
 
 #ifdef HOST_TEST
 #include <stdio.h>
@@ -16,9 +30,13 @@ static uint8_t hw_seed[32];
 static uint8_t hw_out_buf[8192];
 static uint32_t hw_out_len = 0;
 static int hw_done = 0;
+static int hw_fault = 0;
 static uint32_t hw_op_a = 0;
 static uint64_t hw_acc_lo = 0;
 static uint32_t hw_acc_top = 0;
+#if H_BOOL || H_ARITH
+static uint32_t hw_lfsr = 0x9e3779b9u;
+#endif
 
 static void mmio_emit_byte(uint8_t b) {
     if (hw_out_len < sizeof(hw_out_buf)) {
@@ -28,6 +46,18 @@ static void mmio_emit_byte(uint8_t b) {
 static inline void mmio_signal_done(void) {
     hw_done = 1;
 }
+#if H_FAULT
+static inline void fault_abort(void) {
+    hw_fault = 1;
+    abort();
+}
+#endif
+#if H_BOOL || H_ARITH
+static inline uint32_t mmio_read_lfsr(void) {
+    hw_lfsr = (hw_lfsr >> 1u) ^ ((hw_lfsr & 1u) ? 0x80200003u : 0u);
+    return hw_lfsr;
+}
+#endif
 static inline const uint8_t *seed_ptr(void) {
     return hw_seed;
 }
@@ -83,6 +113,7 @@ static inline void host_mem_copy(void *dst, const void *src, size_t n) {
 #define MMIO_ZERO_HI REG32(0x400Cu)
 #define MMIO_SET_HI_POP REG32(0x4010u)
 #define MMIO_MAC REG32(0x4014u)
+#define MMIO_LFSR REG32(0x401Cu)
 
 #define NOINLINE __attribute__((noinline))
 #define AINLINE __attribute__((always_inline)) inline
@@ -116,6 +147,18 @@ __attribute__((used, alias("fw_memcpy"))) void *memcpy(void *dst, const void *sr
 static NOINLINE void mmio_emit_byte(uint8_t b) {
     MMIO_CTRL = 0x100u | (uint32_t)b; // NOLINT(performance-no-int-to-ptr)
 }
+#if H_FAULT
+static NOINLINE void fault_abort(void) {
+    MMIO_CTRL = 0x400u; // NOLINT(performance-no-int-to-ptr)
+    for (;;) {
+    }
+}
+#endif
+#if H_BOOL || H_ARITH
+static AINLINE uint32_t mmio_read_lfsr(void) {
+    return MMIO_LFSR; // NOLINT(performance-no-int-to-ptr)
+}
+#endif
 static AINLINE const uint8_t *seed_ptr(void) {
     return (const uint8_t *)(uintptr_t)SEED_ADDR; // NOLINT(performance-no-int-to-ptr)
 }
@@ -143,7 +186,7 @@ static AINLINE uint32_t ct_mask_u32(uint32_t cond) {
     return m;
 }
 
-#if SC_HARDENED
+#if H_CT || H_ARITH
 static NOINLINE void ct_select_words(uint32_t *dst, const uint32_t *src, uint32_t cond,
                                      uint32_t n) {
     uint32_t m = ct_mask_u32(cond);
@@ -234,6 +277,9 @@ enum {
 struct ws_s {
     uint32_t kc[10];
     sponge_t work_sp;
+#if H_BOOL || H_ARITH
+    uint32_t bmask;
+#endif
     union {
         struct {
             sponge_t tr_sp;
@@ -241,6 +287,9 @@ struct ws_s {
             uint8_t poly[768];
             uint8_t acc[768];
             uint8_t expanded[128];
+#if H_FAULT
+            uint32_t row_tag[8];
+#endif
             uint8_t st_nib;
             uint8_t rows;
             uint8_t cols;
@@ -250,6 +299,11 @@ struct ws_s {
             uint32_t R[16 * 17];
             uint32_t d_scal[17];
             uint32_t prod[34];
+#if H_ARITH
+            uint32_t d_s0[17];
+            uint32_t d_share[17];
+            uint32_t q_acc[4 * 17];
+#endif
         } ecc;
     };
 };
@@ -263,6 +317,25 @@ register uint8_t *const gp_ptr __asm__("gp");
 #endif
 
 #define ECC_R(idx) (&ws.ecc.R[(ptrdiff_t)(idx) * 17])
+#define ECC_QACC(idx) (&ws.ecc.q_acc[(ptrdiff_t)(idx) * 17])
+
+#if H_BOOL || H_ARITH
+static AINLINE void latch_hw_mask(void) {
+    ws.bmask = mmio_read_lfsr() ^ 0x9e3779b9u;
+}
+#endif
+
+#if H_BOOL
+static NOINLINE uint32_t bmask_word(uint32_t w) {
+    uint32_t x = ws.bmask ^ (w << 11u) ^ (w << 3u) ^ ~w;
+    x ^= x >> 13u;
+    return x ^ (x << 7u);
+}
+
+static NOINLINE uint8_t bmask_byte(uint32_t idx) {
+    return (uint8_t)(bmask_word(idx >> 2u) >> ((idx & 3u) << 3u));
+}
+#endif
 
 static NOINLINE uint32_t mod5(uint32_t v) {
     v -= 15u & ct_mask_u32(v >= 15u);
@@ -371,6 +444,13 @@ static NOINLINE void sponge_init_absorb(uint8_t rate, const uint8_t *buf, uint32
         sponge_absorb_byte(&ws.work_sp,
                            buf[i]); // NOLINT(clang-analyzer-optin.core.FixedAddressDereference)
     }
+#if H_BOOL
+    if (buf == ws.dsa.expanded + 32) {
+        for (uint32_t i = 0; i < 64u; i++) {
+            sponge_xor_byte(&ws.work_sp, (uint8_t)i, bmask_byte(32u + i));
+        }
+    }
+#endif
     sponge_absorb_byte(&ws.work_sp, b0);
     if (b1 >= 0) {
         sponge_absorb_byte(&ws.work_sp, (uint8_t)b1);
@@ -480,6 +560,21 @@ static NOINLINE void sample_eta_poly(uint8_t *dst, uint32_t dom) {
     }
 }
 
+static NOINLINE void mldsa_acc_mul_a(uint32_t r, uint32_t col) {
+    sponge_init_absorb(168u, ws.dsa.expanded, 32u, (uint8_t)col, (int)r);
+    uint32_t c = 0;
+    while (c < 256u) {
+        uint32_t a_coeff = sponge_squeeze_byte(&ws.work_sp);
+        a_coeff |= (uint32_t)sponge_squeeze_byte(&ws.work_sp) << 8u;
+        a_coeff |= ((uint32_t)sponge_squeeze_byte(&ws.work_sp) & 0x7fu) << 16u;
+        if (a_coeff < (uint32_t)MLDSA_Q) {
+            int32_t prod = alu_mont_mul_q((int32_t)a_coeff, get_poly24(ws.dsa.poly, c));
+            set_poly24(ws.dsa.acc, c, get_poly24(ws.dsa.acc, c) + prod);
+            c++;
+        }
+    }
+}
+
 static NOINLINE void emit_t_rows(int is_t0) {
     uint32_t rows = ws.dsa.rows;
     uint32_t cols = ws.dsa.cols;
@@ -493,36 +588,72 @@ static NOINLINE void emit_t_rows(int is_t0) {
     for (uint32_t r = 0; r < rows; r++) {
         mem_zero(ws.dsa.acc, 768u);
         for (uint32_t col = 0; col < cols; col++) {
+#if H_ARITH
+            for (uint32_t sh = 0; sh < 2u; sh++) {
+                uint8_t tag = (uint8_t)((r << 4u) | col);
+                sponge_init_absorb(136u, (const uint8_t *)&ws.bmask, 4u, tag, 0x5Au);
+                for (uint32_t i = 0; i < 256u; i++) {
+                    uint32_t m0 = sponge_squeeze_byte(&ws.work_sp);
+                    uint32_t m1 = (uint32_t)sponge_squeeze_byte(&ws.work_sp) << 8u;
+                    uint32_t m2 = ((uint32_t)sponge_squeeze_byte(&ws.work_sp) & 0x3fu) << 16u;
+                    int32_t m = (int32_t)(m0 | m1 | m2);
+                    set_poly24(ws.dsa.poly, i, sh ? m : -m);
+                }
+                if (sh == 0u) {
+                    sample_eta_poly(ws.dsa.poly, col);
+                }
+                poly_ntt_unified(ws.dsa.poly, 0);
+                mldsa_acc_mul_a(r, col);
+            }
+#else
             mem_zero(ws.dsa.poly, 768u);
             sample_eta_poly(ws.dsa.poly, col);
             poly_ntt_unified(ws.dsa.poly, 0);
-
-            sponge_init_absorb(168u, ws.dsa.expanded, 32u, (uint8_t)col, (int)r);
-            uint32_t c = 0;
-            while (c < 256u) {
-                uint32_t a_coeff = sponge_squeeze_byte(&ws.work_sp);
-                a_coeff |= (uint32_t)sponge_squeeze_byte(&ws.work_sp) << 8u;
-                a_coeff |= ((uint32_t)sponge_squeeze_byte(&ws.work_sp) & 0x7fu) << 16u;
-                if (a_coeff < (uint32_t)MLDSA_Q) {
-                    int32_t prod = alu_mont_mul_q((int32_t)a_coeff, get_poly24(ws.dsa.poly, c));
-                    set_poly24(ws.dsa.acc, c, get_poly24(ws.dsa.acc, c) + prod);
-                    c++;
-                }
-            }
+            mldsa_acc_mul_a(r, col);
+#endif
         }
         poly_ntt_unified(ws.dsa.acc, 1);
         sample_eta_poly(ws.dsa.acc, cols + r);
 
+#if H_FAULT
+        uint32_t dmr_acc = 0x811c9dc5u ^ r;
+        uint32_t step_cnt = 0;
+#endif
         for (uint32_t c = 0; c < 256u; c++) {
             uint32_t t = (uint32_t)get_poly24(ws.dsa.acc, c);
             uint32_t t1 = (t + 4095u) >> 13u;
+#if H_FAULT
+            step_cnt++;
+            dmr_acc = ((dmr_acc << 5u) | (dmr_acc >> 27u)) ^ (t1 + step_cnt);
+#endif
             if (!is_t0) {
                 bp_push(t1 & 0x3ffu, 10u);
-            } else {
+            }
+#if !H_FAULT
+            else {
+                int32_t t0 = (int32_t)t - (int32_t)(t1 << 13u);
+                bp_push((uint32_t)(4096 - t0) & 0x1fffu, 13u);
+            }
+#endif
+        }
+#if H_FAULT
+        if (step_cnt != 256u) {
+            fault_abort();
+        }
+        if (!is_t0) {
+            ws.dsa.row_tag[r] = dmr_acc;
+        } else {
+            if (dmr_acc != ws.dsa.row_tag[r]) {
+                fault_abort();
+            }
+            for (uint32_t c = 0; c < 256u; c++) {
+                uint32_t t = (uint32_t)get_poly24(ws.dsa.acc, c);
+                uint32_t t1 = (t + 4095u) >> 13u;
                 int32_t t0 = (int32_t)t - (int32_t)(t1 << 13u);
                 bp_push((uint32_t)(4096 - t0) & 0x1fffu, 13u);
             }
         }
+#endif
     }
 }
 
@@ -533,10 +664,19 @@ mldsa_keygen(uint32_t algo) { // NOLINT(misc-use-internal-linkage)
     ws.dsa.rows = (uint8_t)rows;
     ws.dsa.cols = (uint8_t)cols;
     ws.dsa.eta = (algo == 1u) ? 4u : 2u;
+#if H_BOOL || H_ARITH
+    latch_hw_mask();
+#endif
 
     sponge_init_absorb(136u, seed_ptr(), 32u, (uint8_t)rows, (int)cols);
     for (uint32_t i = 0; i < 128u; i++) {
-        ws.dsa.expanded[i] = sponge_squeeze_byte(&ws.work_sp);
+        uint8_t b = sponge_squeeze_byte(&ws.work_sp);
+#if H_BOOL
+        if (i >= 32u) {
+            b ^= bmask_byte(i);
+        }
+#endif
+        ws.dsa.expanded[i] = b;
     }
 
     mem_zero(&ws.dsa.tr_sp, sizeof(sponge_t));
@@ -545,7 +685,17 @@ mldsa_keygen(uint32_t algo) { // NOLINT(misc-use-internal-linkage)
     sponge_finalize(&ws.dsa.tr_sp);
 
     emit_buf(ws.dsa.expanded, 32u);
+#if H_BOOL
+    for (uint32_t i = 96u; i < 128u; i++) {
+        uint8_t b = ws.dsa.expanded[i];
+#ifndef HOST_TEST
+        __asm__ volatile("" : "+r"(b)); // NOLINT(portability-no-assembler)
+#endif
+        mmio_emit_byte(b ^ bmask_byte(i));
+    }
+#else
     emit_buf(ws.dsa.expanded + 96, 32u);
+#endif
     for (uint32_t i = 0; i < 64u; i++) {
         mmio_emit_byte(sponge_squeeze_byte(&ws.dsa.tr_sp));
     }
@@ -589,7 +739,7 @@ static NOINLINE uint32_t big_add_sub(uint32_t *dst, const uint32_t *a, const uin
 static NOINLINE void mod_add(uint32_t *dst, const uint32_t *a, const uint32_t *b, uint32_t L) {
     uint32_t c = big_add_sub(dst, a, b, L, 0);
     uint32_t b2 = big_add_sub(ws.ecc.prod, dst, ECC_R(R_P), L, 1);
-#if SC_HARDENED
+#if H_CT
     ct_select_words(dst, ws.ecc.prod, c | (uint32_t)(b2 == 0u), L);
 #else
     if (c || !b2) {
@@ -600,7 +750,7 @@ static NOINLINE void mod_add(uint32_t *dst, const uint32_t *a, const uint32_t *b
 
 static NOINLINE void mod_sub(uint32_t *dst, const uint32_t *a, const uint32_t *b, uint32_t L) {
     uint32_t brw = big_add_sub(dst, a, b, L, 1);
-#if SC_HARDENED
+#if H_CT
     big_add_sub(ws.ecc.prod, dst, ECC_R(R_P), L, 0);
     ct_select_words(dst, ws.ecc.prod, brw, L);
 #else
@@ -644,7 +794,7 @@ static NOINLINE void mont_mul(uint32_t *dst, const uint32_t *a, const uint32_t *
             T[i + j] = alu_pop_word();
         }
         uint32_t c = alu_pop_word();
-#if SC_HARDENED
+#if H_CT
         for (uint32_t k = i + L; k < (L << 1u); k++) {
 #else
         for (uint32_t k = i + L; c && k < (L << 1u); k++) {
@@ -657,7 +807,7 @@ static NOINLINE void mont_mul(uint32_t *dst, const uint32_t *a, const uint32_t *
     }
     mem_copy(dst, T + L, L << 2u);
     uint32_t b2 = big_add_sub(T, dst, ECC_R(R_P), L, 1);
-#if SC_HARDENED
+#if H_CT
     ct_select_words(dst, T, top_carry | (uint32_t)(b2 == 0u), L);
 #else
     if (top_carry || !b2) {
@@ -675,9 +825,20 @@ static NOINLINE uint32_t *ecc_reg(uint32_t r) {
     return &ws.ecc.R[r16 + r];
 }
 
-static NOINLINE uint32_t test_bit(const uint32_t *a, int bit) {
-    uint32_t ubit = (uint32_t)bit;
-    return (a[ubit >> 5u] >> (ubit & 31u)) & 1u;
+static NOINLINE uint32_t scalar_bit(const uint32_t *a, int bmasked, int bit) {
+    uint32_t w = (uint32_t)bit >> 5u, sh = (uint32_t)bit & 31u;
+    uint32_t b = (a[w] >> sh) & 1u;
+#if H_BOOL
+    if (bmasked) {
+#ifndef HOST_TEST
+        __asm__ volatile("" : "+r"(b)); // NOLINT(portability-no-assembler)
+#endif
+        b ^= (bmask_word(w) >> sh) & 1u;
+    }
+#else
+    (void)bmasked;
+#endif
+    return b;
 }
 
 static NOINLINE void mont_inv(uint32_t *dst, uint32_t L, uint32_t p0_inv) {
@@ -687,7 +848,7 @@ static NOINLINE void mont_inv(uint32_t *dst, uint32_t L, uint32_t p0_inv) {
     uint32_t p0m2 = ECC_R(R_P)[0] - 2u;
     for (int bit = (int)(L << 5u) - 1; bit >= 0; bit--) {
         mont_mul(dst, dst, dst, L, p0_inv);
-        uint32_t eb = (bit < 32) ? ((p0m2 >> (uint32_t)bit) & 1u) : test_bit(ECC_R(R_P), bit);
+        uint32_t eb = (bit < 32) ? ((p0m2 >> (uint32_t)bit) & 1u) : scalar_bit(ECC_R(R_P), 0, bit);
         if (eb) {
             mont_mul(dst, dst, base, L, p0_inv);
         }
@@ -803,10 +964,40 @@ static const uint16_t PROG_W_ADD[] = {
     F_ADD(R_QZ, R_QZ, R_BX), F_END,
 };
 
-static const uint16_t PROG_FIN[] = {
+#if H_BLIND && !H_CT
+static const uint16_t PROG_Q_BLIND[] = {
+    F_MUL(R_QX, R_QX, R_BZ),
+    F_MUL(R_QY, R_QY, R_BZ),
+    F_MUL(R_QZ, R_QZ, R_BZ),
+    F_MUL(R_QT, R_QT, R_BZ),
+    F_END,
+};
+#endif
+
+static const uint16_t PROG_TO_AFF[] = {
     F_INV(R_QZ),
     F_MUL(R_QX, R_QX, R_QZ),
     F_MUL(R_QY, R_QY, R_QZ),
+    F_END,
+};
+
+#if H_FAULT
+static const uint16_t PROG_ED_CHK[] = {
+    F_MUL(R_T0, R_QX, R_QX), F_MUL(R_T2, R_QY, R_QY),
+    F_MUL(R_T3, R_T0, R_T2), F_MUL(R_T3, R_T3, R_C),
+    F_ADD(R_T3, R_T3, R_GZ), F_ADD(R_T3, R_T3, R_GZ),
+    F_SUB(R_T0, R_T2, R_T0), F_ADD(R_T0, R_T0, R_T0),
+    F_SUB(R_T0, R_T0, R_T3), F_END,
+};
+
+static const uint16_t PROG_W_CHK[] = {
+    F_MUL(R_T0, R_QX, R_QX), F_ADD(R_T2, R_GZ, R_GZ), F_ADD(R_T2, R_T2, R_GZ),
+    F_SUB(R_T0, R_T0, R_T2), F_MUL(R_T0, R_T0, R_QX), F_ADD(R_T0, R_T0, R_C),
+    F_MUL(R_T2, R_QY, R_QY), F_SUB(R_T0, R_T2, R_T0), F_END,
+};
+#endif
+
+static const uint16_t PROG_FROM_MONT[] = {
     F_MUL(R_QX, R_QX, R_T1),
     F_MUL(R_QY, R_QY, R_T1),
     F_END,
@@ -1012,7 +1203,17 @@ static NOINLINE void fprog_point_add(const uint32_t *src, const uint16_t *p_add,
 static NOINLINE void emit_big_be(const uint32_t *src, uint32_t blen) {
     for (int i = (int)blen - 1; i >= 0; i--) {
         uint32_t ui = (uint32_t)i;
-        mmio_emit_byte((uint8_t)(src[ui >> 2u] >> ((ui & 3u) << 3u)));
+        uint32_t sh = (ui & 3u) << 3u;
+        uint8_t b = (uint8_t)(src[ui >> 2u] >> sh);
+#if H_BOOL
+        if (src == ws.ecc.d_scal) {
+#ifndef HOST_TEST
+            __asm__ volatile("" : "+r"(b)); // NOLINT(portability-no-assembler)
+#endif
+            b ^= (uint8_t)(bmask_word(ui >> 2u) >> sh);
+        }
+#endif
+        mmio_emit_byte(b);
     }
 }
 
@@ -1022,7 +1223,6 @@ ecc_keygen_fw(uint32_t algo) { // NOLINT(misc-use-internal-linkage)
     const uint8_t *m = ALL_META[algo - 3u];
     uint32_t L = m[0], blen = m[1], p0_inv = 1u;
     int top_bit = (algo == 3u) ? 254 : (algo == 4u) ? 255 : (algo == 5u) ? 383 : 520;
-    int bit = top_bit;
     uint8_t *d_bytes = (uint8_t *)ws.ecc.d_scal;
     const uint8_t *g_be = ALL_G_BE + ((uint32_t)m[4] << 1u);
 
@@ -1073,6 +1273,33 @@ ecc_keygen_fw(uint32_t algo) { // NOLINT(misc-use-internal-linkage)
             }
         }
     }
+
+#if H_BOOL || H_ARITH
+    latch_hw_mask();
+#endif
+#if H_ARITH
+    {
+        uint32_t slen = (algo == 3u) ? 31u : (blen - 2u);
+        sponge_init_absorb(136u, (const uint8_t *)&ws.bmask, 4u, (uint8_t)(0xA0u | algo), -1);
+        big_from_be(ws.ecc.d_share, 0, slen, L);
+        ws.ecc.d_share[0] |= 1u;
+        uint32_t brw = big_add_sub(ws.ecc.d_s0, ws.ecc.d_scal, ws.ecc.d_share, L, 1);
+        if (algo != 3u) {
+            big_add_sub(ws.ecc.prod, ws.ecc.d_s0, ECC_R(R_N), L, 0);
+            ct_select_words(ws.ecc.d_s0, ws.ecc.prod, brw, L);
+        }
+    }
+#endif
+#if H_BOOL
+    for (uint32_t w = 0; w < L; w++) {
+        uint32_t mw = bmask_word(w);
+        ws.ecc.d_scal[w] ^= mw;
+#if H_ARITH
+        ws.ecc.d_s0[w] ^= mw;
+#endif
+    }
+#endif
+
     big_from_be(ECC_R(R_GX), g_be, blen, L);
 
     // Compute R^2 mod p in R_GZ, then initialize G and curve constant in Montgomery domain.
@@ -1084,39 +1311,95 @@ ecc_keygen_fw(uint32_t algo) { // NOLINT(misc-use-internal-linkage)
     run_fprog((algo == 3u) ? PROG_ED_INIT : PROG_W_INIT, L, p0_inv);
 
     const uint16_t *p_add = (algo == 3u) ? PROG_ED_ADD : PROG_W_ADD;
-#if SC_HARDENED
-    // Coron projective Z-blinding: 1 <= r < p with 239..511 bits of blinding entropy.
-    sponge_init_absorb(136u, seed_ptr(), 32u, (uint8_t)(0x80u | algo), -1);
-    mem_zero(ECC_R(R_QX), sizeof(uint32_t) * 4u * 17u);
-    big_from_be(ECC_R(R_QY), 0, blen - 2u, L);
-    ECC_R(R_QY)[0] |= 1u;
-    if (algo == 3u) {
-        mem_copy(ECC_R(R_QZ), ECC_R(R_QY), 32u);
+    int last_bit = -1;
+#if H_ARITH
+    const uint32_t n_shares = 2u;
+#else
+    const uint32_t n_shares = 1u;
+#endif
+
+    for (uint32_t sh = 0; sh < n_shares; sh++) {
+#if H_ARITH
+        const uint32_t *cur_s = sh ? ws.ecc.d_share : ws.ecc.d_s0;
+        int bmasked = (sh == 0u);
+#else
+        const uint32_t *cur_s = ws.ecc.d_scal;
+        int bmasked = 1;
+#endif
+        int bit = top_bit;
+
+#if H_CT
+        mem_zero(ECC_R(R_QX), sizeof(uint32_t) * 4u * 17u);
+#if H_BLIND
+        sponge_init_absorb(136u, seed_ptr(), 32u, (uint8_t)(0x80u | (sh << 4u) | algo), -1);
+        big_from_be(ECC_R(R_QY), 0, blen - 2u, L);
+        ECC_R(R_QY)[0] |= 1u;
+#else
+        mem_copy(ECC_R(R_QY), ECC_R(R_GZ), L << 2u);
+#endif
+        if (algo == 3u) {
+            mem_copy(ECC_R(R_QZ), ECC_R(R_QY), 32u);
+        }
+
+        uint32_t *q_save = ws.kc;
+        for (; bit >= 0; bit--) {
+            fprog_point_add(ECC_R(R_QX), p_add, L, p0_inv);
+            mem_copy(q_save, ECC_R(R_QX), sizeof(uint32_t) * 59u);
+            fprog_point_add(ECC_R(R_GX), p_add, L, p0_inv);
+            ct_select_words(ECC_R(R_QX), q_save, !scalar_bit(cur_s, bmasked, bit), 59u);
+        }
+        last_bit = bit;
+#else
+        while (bit > 0 && !scalar_bit(cur_s, bmasked, bit)) {
+            bit--;
+        }
+        mem_copy(ECC_R(R_QX), ECC_R(R_GX), sizeof(uint32_t) * 4u * 17u);
+#if H_BLIND
+        sponge_init_absorb(136u, seed_ptr(), 32u, (uint8_t)(0x80u | (sh << 4u) | algo), -1);
+        big_from_be(ECC_R(R_BZ), 0, blen - 2u, L);
+        ECC_R(R_BZ)[0] |= 1u;
+        run_fprog(PROG_Q_BLIND, L, p0_inv);
+#endif
+        for (bit--; bit >= 0; bit--) {
+            fprog_point_add(ECC_R(R_QX), p_add, L, p0_inv);
+            if (scalar_bit(cur_s, bmasked, bit)) {
+                fprog_point_add(ECC_R(R_GX), p_add, L, p0_inv);
+            }
+        }
+        last_bit = bit;
+#endif
+#if H_ARITH
+        if (sh == 0u) {
+            mem_copy(ECC_QACC(0), ECC_R(R_QX), sizeof(uint32_t) * 4u * 17u);
+        } else {
+            fprog_point_add(ECC_QACC(0), p_add, L, p0_inv);
+        }
+#endif
     }
 
-    uint32_t *q_save = ws.kc;
-    for (; bit >= 0; bit--) {
-        fprog_point_add(ECC_R(R_QX), p_add, L, p0_inv);
-        mem_copy(q_save, ECC_R(R_QX), sizeof(uint32_t) * 59u);
-        fprog_point_add(ECC_R(R_GX), p_add, L, p0_inv);
-        ct_select_words(ECC_R(R_QX), q_save, !test_bit(ws.ecc.d_scal, bit), 59u);
+#if H_FAULT
+    if (last_bit != -1 || big_is_zero(ECC_R(R_QZ), L)) {
+        fault_abort();
     }
 #else
-    while (bit > 0 && !test_bit(ws.ecc.d_scal, bit)) {
-        bit--;
+    (void)last_bit;
+#endif
+
+    run_fprog(PROG_TO_AFF, L, p0_inv);
+
+#if H_FAULT
+    if (algo == 3u && big_is_zero(ECC_R(R_QX), L)) {
+        fault_abort();
     }
-    mem_copy(ECC_R(R_QX), ECC_R(R_GX), sizeof(uint32_t) * 4u * 17u);
-    for (bit--; bit >= 0; bit--) {
-        fprog_point_add(ECC_R(R_QX), p_add, L, p0_inv);
-        if (test_bit(ws.ecc.d_scal, bit)) {
-            fprog_point_add(ECC_R(R_GX), p_add, L, p0_inv);
-        }
+    run_fprog((algo == 3u) ? PROG_ED_CHK : PROG_W_CHK, L, p0_inv);
+    if (!big_is_zero(ECC_R(R_T0), L)) {
+        fault_abort();
     }
 #endif
 
     mem_zero(ECC_R(R_T1), L << 2u);
     ECC_R(R_T1)[0] = 1u;
-    run_fprog(PROG_FIN, L, p0_inv);
+    run_fprog(PROG_FROM_MONT, L, p0_inv);
 
     if (algo == 3u) {
         uint8_t *yp = (uint8_t *)ECC_R(R_QY);
@@ -1223,7 +1506,7 @@ __asm__( // NOLINT(portability-no-assembler)
 // NOLINTNEXTLINE(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,misc-use-internal-linkage)
 __attribute__((section(".text.entry"), naked)) void _start(void) {
     __asm__ volatile( // NOLINT(portability-no-assembler)
-        "li gp, 0x680\n"
+        "li gp, 0x6b0\n"
         "li sp, %0\n"
         "j fw_entry\n"
         :
@@ -1239,20 +1522,25 @@ static void run_one_keygen(uint32_t algo) {
     mmio_signal_done();
 }
 
+#ifndef GOLDEN_DIR
+#define GOLDEN_DIR "rtl/golden"
+#endif
+
 int main(void) {
     const char *files[7] = {
-        "rtl/golden/algo0_mldsa44.hex", "rtl/golden/algo1_mldsa65.hex",
-        "rtl/golden/algo2_mldsa87.hex", "rtl/golden/algo3_ed25519.hex",
-        "rtl/golden/algo4_p256.hex",    "rtl/golden/algo5_p384.hex",
-        "rtl/golden/algo6_p521.hex",
+        GOLDEN_DIR "/algo0_mldsa44.hex", GOLDEN_DIR "/algo1_mldsa65.hex",
+        GOLDEN_DIR "/algo2_mldsa87.hex", GOLDEN_DIR "/algo3_ed25519.hex",
+        GOLDEN_DIR "/algo4_p256.hex",    GOLDEN_DIR "/algo5_p384.hex",
+        GOLDEN_DIR "/algo6_p521.hex",
     };
     for (int i = 0; i < 32; i++) {
         hw_seed[i] = (uint8_t)(0x42 + i * 17);
     }
-    printf("SC_HARDENED=%d sizeof(ws) = %zu bytes\n", SC_HARDENED, sizeof(ws));
+    printf("HARDEN_MASK=0x%02x sizeof(ws) = %zu bytes\n", HARDEN_MASK, sizeof(ws));
     for (uint32_t a = 0; a < 7u; a++) {
         hw_out_len = 0;
         hw_done = 0;
+        hw_fault = 0;
         run_one_keygen(a);
         FILE *f = fopen(files[a], "r");
         if (!f) {
@@ -1286,8 +1574,10 @@ int main(void) {
             perror(files[a]);
             return 1;
         }
-        if (!hw_done || hw_out_len != exp_len || memcmp(hw_out_buf, exp, exp_len) != 0) {
-            printf("FAIL algo %u: got_len=%u exp_len=%u\n", a, hw_out_len, exp_len);
+        if (hw_fault || !hw_done || hw_out_len != exp_len ||
+            memcmp(hw_out_buf, exp, exp_len) != 0) {
+            printf("FAIL algo %u: fault=%d got_len=%u exp_len=%u\n", a, hw_fault, hw_out_len,
+                   exp_len);
             return 1;
         }
         printf("PASS algo %u: %u bytes bit-exact\n", a, hw_out_len);
