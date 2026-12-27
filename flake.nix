@@ -1,5 +1,5 @@
 {
-  description = "Compact 7-algorithm PQC and ECC key-generation core (CIRCT + RV32IC) for Lattice iCE40UP5K-SG48";
+  description = "Compact 7-algorithm PQC and ECC key-generation core (CPU-free CIRCT and RV32IC+CIRCT) for Lattice iCE40UP5K-SG48";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -129,11 +129,7 @@
               fi
             done
 
-            c_modes=( "-DSC_HARDENED=0" "-DSC_HARDENED=1" )
-            if grep -q "HARDEN_MASK" fw/keygen_fw.c; then
-              c_modes=( "-DHARDEN_MASK=0 -DMEM_TOP=8192u" "-DHARDEN_MASK=127 -DMEM_TOP=10240u" )
-            fi
-            for cm in "''${c_modes[@]}"; do
+            for cm in "-DHARDEN_MASK=0 -DMEM_TOP=8192u" "-DHARDEN_MASK=127 -DMEM_TOP=10240u"; do
               # shellcheck disable=SC2086
               ${clangUnwrapped} \
                 --target=riscv32-unknown-elf -march=rv32ic -mabi=ilp32 -mcmodel=medlow \
@@ -168,18 +164,13 @@
               --test-apply-lowering-options="options=disallowLocalVariables" \
               --prettify-verilog \
               --export-verilog -o /dev/null > "$TMP_LINT/crypto_alu.sv"
-
-            sv_gen=( "$TMP_LINT/crypto_alu.sv" )
-            if [[ -f rtl/pqc_ecc_core.mlir ]]; then
-              circt-opt rtl/pqc_ecc_core.mlir \
-                --verify-diagnostics \
-                --lower-seq-to-sv \
-                --hw-cleanup \
-                --test-apply-lowering-options="options=disallowLocalVariables" \
-                --prettify-verilog \
-                --export-verilog -o /dev/null > "$TMP_LINT/pqc_ecc_circt_core.sv"
-              sv_gen+=( "$TMP_LINT/pqc_ecc_circt_core.sv" )
-            fi
+            circt-opt rtl/pqc_ecc_core.mlir \
+              --verify-diagnostics \
+              --lower-seq-to-sv \
+              --hw-cleanup \
+              --test-apply-lowering-options="options=disallowLocalVariables" \
+              --prettify-verilog \
+              --export-verilog -o /dev/null > "$TMP_LINT/pqc_ecc_circt_core.sv"
 
             sv_hand=()
             for sv in rtl/*.sv; do
@@ -189,46 +180,30 @@
             done
             verible-verilog-lint --rules_config=.rules.verible_lint "''${sv_hand[@]}"
 
-            if grep -q "USE_RV32" rtl/pqc_ecc_ice40.sv; then
-              for vflags in \
-                "-GUSE_RV32=0 -GMEM_WORDS=1024 -GUCODE_WORDS=1536 -GHARDEN_MASK=0" \
-                "-GUSE_RV32=0 -GMEM_WORDS=1024 -GUCODE_WORDS=1792 -GHARDEN_MASK=127" \
-                "-GUSE_RV32=1 -GMEM_WORDS=2048 -GHARDEN_MASK=0" \
-                "-GUSE_RV32=1 -GMEM_WORDS=2560 -GHARDEN_MASK=127"; do
-                # shellcheck disable=SC2086
-                verilator --lint-only -Wall --top-module pqc_ecc_ice40 $vflags \
-                  "''${sv_gen[@]}" rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv
-              done
-              yosys -q -p \
-                "read_verilog -lib +/ice40/cells_sim.v; \
-                 read_verilog -sv -DSYNTHESIS ''${sv_gen[*]} rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv; \
-                 chparam -set USE_RV32 0 -set HARDEN_MASK 127 pqc_ecc_ice40; \
-                 hierarchy -check -top pqc_ecc_ice40; proc; check -assert; scc -expect 0"
-              yosys -q -p \
-                "read_verilog -lib +/ice40/cells_sim.v; \
-                 read_verilog -sv -DSYNTHESIS ''${sv_gen[*]} rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv; \
-                 chparam -set USE_RV32 1 -set MEM_WORDS 2048 -set HARDEN_MASK 127 pqc_ecc_ice40; \
-                 hierarchy -check -top pqc_ecc_ice40; proc; check -assert; scc -expect 0"
-            else
-              for sc in "1'b0" "1'b1"; do
-                verilator --lint-only -Wall --top-module pqc_ecc_ice40 -GSC_HARDENED="$sc" \
-                  "''${sv_gen[@]}" rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv
-              done
-              yosys -q -p \
-                "read_verilog -lib +/ice40/cells_sim.v; \
-                 read_verilog -sv -DSYNTHESIS ''${sv_gen[*]} rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv; \
-                 chparam -set SC_HARDENED 1 pqc_ecc_ice40; \
-                 hierarchy -check -top pqc_ecc_ice40; proc; check -assert; scc -expect 0"
-            fi
+            for vflags in \
+              "-GUSE_RV32=0 -GMEM_WORDS=1024 -GUCODE_WORDS=1536 -GHARDEN_MASK=0" \
+              "-GUSE_RV32=0 -GMEM_WORDS=1024 -GUCODE_WORDS=1792 -GHARDEN_MASK=127" \
+              "-GUSE_RV32=1 -GMEM_WORDS=2048 -GHARDEN_MASK=0" \
+              "-GUSE_RV32=1 -GMEM_WORDS=2560 -GHARDEN_MASK=127"; do
+              # shellcheck disable=SC2086
+              verilator --lint-only -Wall --top-module pqc_ecc_ice40 $vflags \
+                "$TMP_LINT/crypto_alu.sv" "$TMP_LINT/pqc_ecc_circt_core.sv" rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv
+            done
+            yosys -q -p \
+              "read_verilog -lib +/ice40/cells_sim.v; \
+               read_verilog -sv -DSYNTHESIS $TMP_LINT/crypto_alu.sv $TMP_LINT/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv; \
+               chparam -set USE_RV32 0 -set HARDEN_MASK 127 pqc_ecc_ice40; \
+               hierarchy -check -top pqc_ecc_ice40; proc; check -assert; scc -expect 0"
+            yosys -q -p \
+              "read_verilog -lib +/ice40/cells_sim.v; \
+               read_verilog -sv -DSYNTHESIS $TMP_LINT/crypto_alu.sv $TMP_LINT/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv; \
+               chparam -set USE_RV32 1 -set MEM_WORDS 2048 -set HARDEN_MASK 127 pqc_ecc_ice40; \
+               hierarchy -check -top pqc_ecc_ice40; proc; check -assert; scc -expect 0"
 
             verilator --cc --top-module pqc_ecc_ice40 --Mdir "$TMP_LINT/vobj" \
-              "''${sv_gen[@]}" rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv
+              "$TMP_LINT/crypto_alu.sv" "$TMP_LINT/pqc_ecc_circt_core.sv" rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv
             VROOT="$(verilator --getenv VERILATOR_ROOT)"
-            cxx_modes=( "" "-DPOST_PNR" )
-            if grep -q "SIM_CPU_FREE" rtl/sim_main.cpp; then
-              cxx_modes+=( "-DSIM_CPU_FREE" )
-            fi
-            for cxm in "''${cxx_modes[@]}"; do
+            for cxm in "" "-DPOST_PNR" "-DSIM_CPU_FREE"; do
               # shellcheck disable=SC2086
               clang++ -c ${cxxWarnFlags} $cxm \
                 -I"$VROOT/include" -I"$VROOT/include/vltstd" -I"$TMP_LINT/vobj" \
@@ -276,17 +251,35 @@
 
         mkBitstream =
           {
-            scHardened ? false,
-            memWords ? 2048,
+            useRv32 ? false,
+            hardenMask ? 0,
+            memWords ? (
+              if !useRv32 then
+                1024
+              else if hardenMask >= 8 then
+                2560
+              else
+                2048
+            ),
+            ucodeWords ? (if (builtins.bitAnd hardenMask 92) == 0 then 1536 else 1792),
           }:
           let
-            scFlag = if scHardened then "1" else "0";
+            rv32Bit = if useRv32 then "1" else "0";
             memTop = memWords * 4;
-            variant = if scHardened then "hardened" else "default";
+            archPrefix = if useRv32 then "rv32-" else "";
+            maskSuffix =
+              if hardenMask == 0 then
+                "default"
+              else if hardenMask == 127 then
+                "hardened"
+              else
+                "mask-${toString hardenMask}";
+            variant = "${archPrefix}${maskSuffix}";
+            expectedCirctEbrs = (memWords / 128) + (ucodeWords / 256);
           in
           pkgs.stdenv.mkDerivation {
             pname = "pqc-ecc-ice40-${variant}";
-            version = "0.1.0";
+            version = "0.2.0";
             src = self;
             hardeningDisable = [ "all" ];
             nativeBuildInputs = [
@@ -302,21 +295,6 @@
               runHook preBuild
               mkdir -p build
 
-              ${clangUnwrapped} \
-                --target=riscv32-unknown-elf -march=rv32ic -mabi=ilp32 -mcmodel=medlow \
-                -nostdinc -isystem "$(${clangUnwrapped} -print-resource-dir)/include" \
-                -Oz -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -fno-pie -mrelax \
-                -msave-restore -mllvm -enable-machine-outliner \
-                -ffixed-x24 -ffixed-x25 -ffixed-x26 -ffixed-x27 \
-                -ffixed-x28 -ffixed-x29 -ffixed-x30 -ffixed-x31 \
-                -DMEM_TOP=${toString memTop}u -DSC_HARDENED=${scFlag} \
-                -c fw/keygen_fw.c -o build/keygen_fw.o
-
-              python3 fw/build_rom.py build/keygen_fw.o build/fw_rom.hex \
-                --mem-top ${toString memTop} --pad-to-mem-top --seed-in-regs \
-                --fixed-ws-size 2128 --ws-base 0x0280 > build/rom_stats.txt
-              cat build/rom_stats.txt
-
               circt-opt rtl/crypto_alu.mlir \
                 --lower-seq-to-sv \
                 --hw-cleanup \
@@ -324,16 +302,76 @@
                 --prettify-verilog \
                 --export-verilog -o /dev/null > build/crypto_alu.sv
 
-              yosys -q -l build/yosys.log -p \
-                "read_verilog -sv build/crypto_alu.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv; \
-                 chparam -set MEM_WORDS ${toString memWords} -set SC_HARDENED ${scFlag} -set ROM_HEX \"build/fw_rom.hex\" pqc_ecc_ice40; \
-                 synth_ice40 -top pqc_ecc_ice40 -json build/pqc_ecc_ice40.json"
+              ${
+                if useRv32 then
+                  ''
+                    ${clangUnwrapped} \
+                      --target=riscv32-unknown-elf -march=rv32ic -mabi=ilp32 -mcmodel=medlow \
+                      -nostdinc -isystem "$(${clangUnwrapped} -print-resource-dir)/include" \
+                      -Oz -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -fno-pie -mrelax \
+                      -msave-restore -mllvm -enable-machine-outliner \
+                      -ffixed-x24 -ffixed-x25 -ffixed-x26 -ffixed-x27 \
+                      -ffixed-x28 -ffixed-x29 -ffixed-x30 -ffixed-x31 \
+                      -DMEM_TOP=${toString memTop}u -DHARDEN_MASK=${toString hardenMask} \
+                      -c fw/keygen_fw.c -o build/keygen_fw.o
+
+                    python3 fw/build_rom.py build/keygen_fw.o build/fw_rom.hex \
+                      --mem-top ${toString memTop} --pad-to-mem-top --seed-in-regs \
+                      --fixed-ws-size 2164 --ws-base 0x02b0 > build/rom_stats.txt
+                    cat build/rom_stats.txt
+
+                    circt-opt rtl/pqc_ecc_core.mlir \
+                      --lower-seq-to-sv \
+                      --hw-cleanup \
+                      --test-apply-lowering-options="options=disallowLocalVariables" \
+                      --prettify-verilog \
+                      --export-verilog -o /dev/null > build/pqc_ecc_circt_core.sv
+
+                    yosys -q -l build/yosys.log -p \
+                      "read_verilog -lib +/ice40/cells_sim.v; \
+                       read_verilog -sv -DSYNTHESIS build/crypto_alu.sv build/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv; \
+                       chparam -set USE_RV32 ${rv32Bit} -set MEM_WORDS ${toString memWords} -set HARDEN_MASK ${toString hardenMask} -set ROM_HEX \"build/fw_rom.hex\" pqc_ecc_ice40; \
+                       synth_ice40 -top pqc_ecc_ice40 -json build/pqc_ecc_ice40.json"
+                  ''
+                else
+                  ''
+                    PYTHONPATH=rtl python3 rtl/gen_circt_core.py \
+                      --mem-words ${toString memWords} \
+                      --ucode-words ${toString ucodeWords} \
+                      --harden-mask ${toString hardenMask} \
+                      --out-data-rom build/circt_data_rom.hex \
+                      --out-ucode-rom build/circt_ucode_rom.hex \
+                      --out-mlir build/pqc_ecc_core.mlir > build/rom_stats.txt
+                    cat build/rom_stats.txt
+
+                    circt-opt build/pqc_ecc_core.mlir \
+                      --lower-seq-to-sv \
+                      --hw-cleanup \
+                      --test-apply-lowering-options="options=disallowLocalVariables" \
+                      --prettify-verilog \
+                      --export-verilog -o /dev/null > build/pqc_ecc_circt_core.sv
+
+                    yosys -q -l build/yosys.log -p \
+                      "read_verilog -lib +/ice40/cells_sim.v; \
+                       read_verilog -sv -DSYNTHESIS build/crypto_alu.sv build/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv; \
+                       chparam -set USE_RV32 ${rv32Bit} -set MEM_WORDS ${toString memWords} -set UCODE_WORDS ${toString ucodeWords} -set HARDEN_MASK ${toString hardenMask} -set ROM_HEX \"build/circt_data_rom.hex\" -set UCODE_HEX \"build/circt_ucode_rom.hex\" pqc_ecc_ice40; \
+                       synth_ice40 -top pqc_ecc_ice40 -json build/pqc_ecc_ice40.json"
+                  ''
+              }
 
               nextpnr-ice40 --up5k --package sg48 --pcf rtl/upduino_v3_1.pcf \
                 --json build/pqc_ecc_ice40.json --asc build/pqc_ecc_ice40.asc > build/nextpnr.log 2>&1
 
               grep -q "PASS at 12.00 MHz" build/nextpnr.log
               grep -q "ICESTORM_DSP:[[:space:]]*0/" build/nextpnr.log
+              ${
+                if !useRv32 then
+                  ''
+                    grep -q "ICESTORM_RAM:[[:space:]]*${toString expectedCirctEbrs}/" build/nextpnr.log
+                  ''
+                else
+                  ""
+              }
 
               icepack build/pqc_ecc_ice40.asc build/pqc_ecc_ice40.bin
               test -s build/pqc_ecc_ice40.bin
@@ -345,22 +383,41 @@
               mkdir -p "$out"
               cp build/pqc_ecc_ice40.bin "$out/"
               cp build/pqc_ecc_ice40.asc "$out/"
-              cp build/fw_rom.hex "$out/"
               cp build/crypto_alu.sv "$out/"
+              cp build/pqc_ecc_circt_core.sv "$out/"
               cp build/rom_stats.txt "$out/"
               cp build/yosys.log "$out/"
               cp build/nextpnr.log "$out/"
+              ${
+                if useRv32 then
+                  ''
+                    cp build/fw_rom.hex "$out/"
+                  ''
+                else
+                  ''
+                    cp build/circt_data_rom.hex "$out/"
+                    cp build/circt_ucode_rom.hex "$out/"
+                  ''
+              }
               runHook postInstall
             '';
           };
 
         bitstreamDefault = mkBitstream {
-          scHardened = false;
-          memWords = 2048;
+          useRv32 = false;
+          hardenMask = 0;
         };
         bitstreamHardened = mkBitstream {
-          scHardened = true;
-          memWords = 2048;
+          useRv32 = false;
+          hardenMask = 127;
+        };
+        bitstreamRv32Default = mkBitstream {
+          useRv32 = true;
+          hardenMask = 0;
+        };
+        bitstreamRv32Hardened = mkBitstream {
+          useRv32 = true;
+          hardenMask = 127;
         };
 
         keyValidityCheck = pkgs.stdenv.mkDerivation {
@@ -376,23 +433,76 @@
           buildPhase = ''
             runHook preBuild
             JOBS="''${NIX_BUILD_CORES:-4}"
-            mkdir -p work
+            mkdir -p work/c00 work/c7f
 
-            cp "${bitstreamDefault}/fw_rom.hex" work/fw_default.hex
-            cp "${bitstreamHardened}/fw_rom.hex" work/fw_hardened.hex
+            echo "=== Post-P&R Area Superiority Assertions (CPU-Free CIRCT vs RV32IC) ==="
+            python3 - \
+              "${bitstreamDefault}/nextpnr.log" \
+              "${bitstreamHardened}/nextpnr.log" \
+              "${bitstreamRv32Default}/nextpnr.log" \
+              "${bitstreamRv32Hardened}/nextpnr.log" <<'PY'
+            import re
+            import sys
+
+            def parse_util(path):
+                txt = open(path).read()
+                lc  = int(re.search(r"ICESTORM_LC:\s+(\d+)/", txt).group(1))
+                ram = int(re.search(r"ICESTORM_RAM:\s+(\d+)/", txt).group(1))
+                return lc, ram
+
+            c0_lc, c0_ram = parse_util(sys.argv[1])
+            ch_lc, ch_ram = parse_util(sys.argv[2])
+            r0_lc, r0_ram = parse_util(sys.argv[3])
+            rh_lc, rh_ram = parse_util(sys.argv[4])
+            print(f"Default  (0x00): CIRCT={c0_lc} LC / {c0_ram} EBR vs RV32IC={r0_lc} LC / {r0_ram} EBR")
+            print(f"Hardened (0x7F): CIRCT={ch_lc} LC / {ch_ram} EBR vs RV32IC={rh_lc} LC / {rh_ram} EBR")
+            assert c0_lc < r0_lc and c0_ram < r0_ram, "CPU-free CIRCT default must use strictly fewer LCs and EBRs than RV32IC"
+            assert ch_lc < rh_lc and ch_ram < rh_ram, "CPU-free CIRCT hardened must use strictly fewer LCs and EBRs than RV32IC"
+            PY
+
             cp "${bitstreamDefault}/crypto_alu.sv" work/crypto_alu.sv
+            cp "${bitstreamDefault}/pqc_ecc_circt_core.sv" work/c00/pqc_ecc_circt_core.sv
+            cp "${bitstreamDefault}/circt_data_rom.hex" work/circt_data_00.hex
+            cp "${bitstreamDefault}/circt_ucode_rom.hex" work/circt_ucode_00.hex
 
-            verilator --cc --exe --build -j "$JOBS" -Wall -O3 -CFLAGS "-O3 -DMEM_WORDS_PARAM=2048" \
-              --top-module pqc_ecc_ice40 \
-              -GSC_HARDENED=1\'b0 -GROM_HEX="\"work/fw_default.hex\"" \
-              --Mdir work/obj_default -o Vsim_default \
-              work/crypto_alu.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
+            cp "${bitstreamHardened}/pqc_ecc_circt_core.sv" work/c7f/pqc_ecc_circt_core.sv
+            cp "${bitstreamHardened}/circt_data_rom.hex" work/circt_data_7f.hex
+            cp "${bitstreamHardened}/circt_ucode_rom.hex" work/circt_ucode_7f.hex
 
-            verilator --cc --exe --build -j "$JOBS" -Wall -O3 -CFLAGS "-O3 -DMEM_WORDS_PARAM=2048" \
+            cp "${bitstreamRv32Default}/fw_rom.hex" work/rv32_fw_00.hex
+            cp "${bitstreamRv32Hardened}/fw_rom.hex" work/rv32_fw_7f.hex
+
+            verilator --cc --exe --build -j "$JOBS" -Wall -O3 \
+              -CFLAGS "-O3 -DSIM_CPU_FREE -DMEM_WORDS_PARAM=1024" \
               --top-module pqc_ecc_ice40 \
-              -GSC_HARDENED=1\'b1 -GROM_HEX="\"work/fw_hardened.hex\"" \
-              --Mdir work/obj_hardened -o Vsim_hardened \
-              work/crypto_alu.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
+              -GUSE_RV32=0 -GMEM_WORDS=1024 -GUCODE_WORDS=1536 -GHARDEN_MASK=0 \
+              -GROM_HEX="\"work/circt_data_00.hex\"" -GUCODE_HEX="\"work/circt_ucode_00.hex\"" \
+              --Mdir work/obj_c00 -o Vsim_c00 \
+              work/crypto_alu.sv work/c00/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
+
+            verilator --cc --exe --build -j "$JOBS" -Wall -O3 \
+              -CFLAGS "-O3 -DSIM_CPU_FREE -DMEM_WORDS_PARAM=1024" \
+              --top-module pqc_ecc_ice40 \
+              -GUSE_RV32=0 -GMEM_WORDS=1024 -GUCODE_WORDS=1792 -GHARDEN_MASK=127 \
+              -GROM_HEX="\"work/circt_data_7f.hex\"" -GUCODE_HEX="\"work/circt_ucode_7f.hex\"" \
+              --Mdir work/obj_c7f -o Vsim_c7f \
+              work/crypto_alu.sv work/c7f/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
+
+            verilator --cc --exe --build -j "$JOBS" -Wall -O3 \
+              -CFLAGS "-O3 -DMEM_WORDS_PARAM=2048" \
+              --top-module pqc_ecc_ice40 \
+              -GUSE_RV32=1 -GMEM_WORDS=2048 -GHARDEN_MASK=0 \
+              -GROM_HEX="\"work/rv32_fw_00.hex\"" \
+              --Mdir work/obj_r00 -o Vsim_r00 \
+              work/crypto_alu.sv work/c00/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
+
+            verilator --cc --exe --build -j "$JOBS" -Wall -O3 \
+              -CFLAGS "-O3 -DMEM_WORDS_PARAM=2560" \
+              --top-module pqc_ecc_ice40 \
+              -GUSE_RV32=1 -GMEM_WORDS=2560 -GHARDEN_MASK=127 \
+              -GROM_HEX="\"work/rv32_fw_7f.hex\"" \
+              --Mdir work/obj_r7f -o Vsim_r7f \
+              work/crypto_alu.sv work/c00/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
 
             IV0="$(tr -d '\n ' < rtl/golden/seed.hex)"
             IV1="9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
@@ -400,36 +510,66 @@
 
             pids=()
             for a in 0 1 2 3 4 5 6; do
-              ./work/obj_default/Vsim_default --algo "$a" --seed-hex "$IV0" \
-                --dump-key "work/def_iv0_a''${a}.hex" > "work/def_iv0_a''${a}.log" 2>&1 &
+              ./work/obj_c00/Vsim_c00 --algo "$a" --seed-hex "$IV0" \
+                --dump-key "work/c00_iv0_a''${a}.hex" > "work/c00_iv0_a''${a}.log" 2>&1 &
               pids+=($!)
-              ./work/obj_default/Vsim_default --algo "$a" --seed-hex "$IV1" \
-                --dump-key "work/def_iv1_a''${a}.hex" > "work/def_iv1_a''${a}.log" 2>&1 &
+              ./work/obj_c00/Vsim_c00 --algo "$a" --seed-hex "$IV1" \
+                --dump-key "work/c00_iv1_a''${a}.hex" > "work/c00_iv1_a''${a}.log" 2>&1 &
               pids+=($!)
             done
-
             for a in 0 3 4 5 6; do
-              ./work/obj_default/Vsim_default --algo "$a" --seed-hex "$IV2" \
-                --dump-key "work/def_iv2_a''${a}.hex" > "work/def_iv2_a''${a}.log" 2>&1 &
+              ./work/obj_c00/Vsim_c00 --algo "$a" --seed-hex "$IV2" \
+                --dump-key "work/c00_iv2_a''${a}.hex" > "work/c00_iv2_a''${a}.log" 2>&1 &
               pids+=($!)
             done
 
             for a in 0 1 2 3 4 5 6; do
-              ./work/obj_hardened/Vsim_hardened --algo "$a" --seed-hex "$IV0" \
-                --dump-key "work/sc1_iv0_a''${a}.hex" --cycles-out "work/sc1_iv0_a''${a}.cyc" \
-                > "work/sc1_iv0_a''${a}.log" 2>&1 &
+              ./work/obj_c7f/Vsim_c7f --algo "$a" --seed-hex "$IV0" \
+                --dump-key "work/c7f_iv0_a''${a}.hex" --cycles-out "work/c7f_iv0_a''${a}.cyc" \
+                > "work/c7f_iv0_a''${a}.log" 2>&1 &
               pids+=($!)
             done
             for a in 3 4 5 6; do
-              ./work/obj_hardened/Vsim_hardened --algo "$a" --seed-hex "$IV1" \
-                --dump-key "work/sc1_iv1_a''${a}.hex" --cycles-out "work/sc1_iv1_a''${a}.cyc" \
-                > "work/sc1_iv1_a''${a}.log" 2>&1 &
+              ./work/obj_c7f/Vsim_c7f --algo "$a" --seed-hex "$IV1" \
+                --dump-key "work/c7f_iv1_a''${a}.hex" --cycles-out "work/c7f_iv1_a''${a}.cyc" \
+                > "work/c7f_iv1_a''${a}.log" 2>&1 &
               pids+=($!)
-              ./work/obj_hardened/Vsim_hardened --algo "$a" --seed-hex "$IV2" \
-                --dump-key "work/sc1_iv2_a''${a}.hex" --cycles-out "work/sc1_iv2_a''${a}.cyc" \
-                > "work/sc1_iv2_a''${a}.log" 2>&1 &
+              ./work/obj_c7f/Vsim_c7f --algo "$a" --seed-hex "$IV2" \
+                --dump-key "work/c7f_iv2_a''${a}.hex" --cycles-out "work/c7f_iv2_a''${a}.cyc" \
+                > "work/c7f_iv2_a''${a}.log" 2>&1 &
               pids+=($!)
             done
+
+            for a in 0 1 2 3 4 5 6; do
+              ./work/obj_r00/Vsim_r00 --algo "$a" --seed-hex "$IV0" \
+                --dump-key "work/r00_iv0_a''${a}.hex" > "work/r00_iv0_a''${a}.log" 2>&1 &
+              pids+=($!)
+              ./work/obj_r7f/Vsim_r7f --algo "$a" --seed-hex "$IV0" \
+                --dump-key "work/r7f_iv0_a''${a}.hex" --cycles-out "work/r7f_iv0_a''${a}.cyc" \
+                > "work/r7f_iv0_a''${a}.log" 2>&1 &
+              pids+=($!)
+            done
+            for a in 3 4; do
+              ./work/obj_r7f/Vsim_r7f --algo "$a" --seed-hex "$IV1" \
+                --dump-key "work/r7f_iv1_a''${a}.hex" --cycles-out "work/r7f_iv1_a''${a}.cyc" \
+                > "work/r7f_iv1_a''${a}.log" 2>&1 &
+              pids+=($!)
+              ./work/obj_r7f/Vsim_r7f --algo "$a" --seed-hex "$IV2" \
+                --dump-key "work/r7f_iv2_a''${a}.hex" --cycles-out "work/r7f_iv2_a''${a}.cyc" \
+                > "work/r7f_iv2_a''${a}.log" 2>&1 &
+              pids+=($!)
+            done
+
+            ./work/obj_c7f/Vsim_c7f --algo 3 --inject-glitch > work/fault_circt_glitch.log 2>&1 &
+            pids+=($!)
+            ./work/obj_c7f/Vsim_c7f --algo 4 --inject-math-fault 20000000 816 > work/fault_circt_ecc.log 2>&1 &
+            pids+=($!)
+            ./work/obj_c7f/Vsim_c7f --algo 0 --inject-math-fault 180000000 631 > work/fault_circt_dsa.log 2>&1 &
+            pids+=($!)
+            ./work/obj_r7f/Vsim_r7f --algo 3 --inject-glitch > work/fault_rv32_glitch.log 2>&1 &
+            pids+=($!)
+            ./work/obj_r7f/Vsim_r7f --algo 4 --inject-math-fault 25000000 455 > work/fault_rv32_ecc.log 2>&1 &
+            pids+=($!)
 
             for pid in "''${pids[@]}"; do
               wait "$pid"
@@ -437,40 +577,59 @@
 
             echo "=== Algebraic & Curve-Point Key Validity Assertions ==="
             for a in 0 1 2 3 4 5 6; do
-              cat "work/def_iv0_a''${a}.log"
-              ml-dsa-87-kernel --validate "$a" "$IV0" "work/def_iv0_a''${a}.hex"
-              cat "work/def_iv1_a''${a}.log"
-              ml-dsa-87-kernel --validate "$a" "$IV1" "work/def_iv1_a''${a}.hex"
+              cat "work/c00_iv0_a''${a}.log"
+              ml-dsa-87-kernel --validate "$a" "$IV0" "work/c00_iv0_a''${a}.hex"
+              cat "work/c00_iv1_a''${a}.log"
+              ml-dsa-87-kernel --validate "$a" "$IV1" "work/c00_iv1_a''${a}.hex"
             done
             for a in 0 3 4 5 6; do
-              cat "work/def_iv2_a''${a}.log"
-              ml-dsa-87-kernel --validate "$a" "$IV2" "work/def_iv2_a''${a}.hex"
+              cat "work/c00_iv2_a''${a}.log"
+              ml-dsa-87-kernel --validate "$a" "$IV2" "work/c00_iv2_a''${a}.hex"
             done
 
-            TV1_GOT="$(head -n 32 work/def_iv1_a3.hex | tr -d '\n ')"
-            TV2_GOT="$(head -n 32 work/def_iv2_a3.hex | tr -d '\n ')"
+            TV1_GOT="$(head -n 32 work/c00_iv1_a3.hex | tr -d '\n ')"
+            TV2_GOT="$(head -n 32 work/c00_iv2_a3.hex | tr -d '\n ')"
             test "$TV1_GOT" = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
             test "$TV2_GOT" = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
 
-            echo "=== Side-Channel Hardened Equivalence & Cycle-Invariance Assertions ==="
+            echo "=== Cross-Architecture & HARDEN_MASK=0x7F Bit-Exact Equivalence & CT Cycle Invariance ==="
             for a in 0 1 2 3 4 5 6; do
-              cat "work/sc1_iv0_a''${a}.log"
-              cmp -s "work/def_iv0_a''${a}.hex" "work/sc1_iv0_a''${a}.hex"
-              ml-dsa-87-kernel --validate "$a" "$IV0" "work/sc1_iv0_a''${a}.hex"
+              cat "work/c7f_iv0_a''${a}.log"
+              cat "work/r00_iv0_a''${a}.log"
+              cat "work/r7f_iv0_a''${a}.log"
+              cmp -s "work/c00_iv0_a''${a}.hex" "work/c7f_iv0_a''${a}.hex"
+              cmp -s "work/c00_iv0_a''${a}.hex" "work/r00_iv0_a''${a}.hex"
+              cmp -s "work/c00_iv0_a''${a}.hex" "work/r7f_iv0_a''${a}.hex"
             done
             for a in 3 4 5 6; do
-              cmp -s "work/def_iv1_a''${a}.hex" "work/sc1_iv1_a''${a}.hex"
-              cmp -s "work/def_iv2_a''${a}.hex" "work/sc1_iv2_a''${a}.hex"
-              c0="$(cat "work/sc1_iv0_a''${a}.cyc")"
-              c1="$(cat "work/sc1_iv1_a''${a}.cyc")"
-              c2="$(cat "work/sc1_iv2_a''${a}.cyc")"
-              echo "SC_HARDENED=1 algo ''${a} cycles across 3 distinct secret IVs: ''${c0}, ''${c1}, ''${c2}"
+              cmp -s "work/c00_iv1_a''${a}.hex" "work/c7f_iv1_a''${a}.hex"
+              cmp -s "work/c00_iv2_a''${a}.hex" "work/c7f_iv2_a''${a}.hex"
+              c0="$(cat "work/c7f_iv0_a''${a}.cyc")"
+              c1="$(cat "work/c7f_iv1_a''${a}.cyc")"
+              c2="$(cat "work/c7f_iv2_a''${a}.cyc")"
+              echo "CIRCT HARDEN_MASK=0x7F algo ''${a} cycles across 3 IVs: ''${c0}, ''${c1}, ''${c2}"
               test "$c0" = "$c1"
               test "$c0" = "$c2"
             done
+            for a in 3 4; do
+              cmp -s "work/c00_iv1_a''${a}.hex" "work/r7f_iv1_a''${a}.hex"
+              cmp -s "work/c00_iv2_a''${a}.hex" "work/r7f_iv2_a''${a}.hex"
+              r0="$(cat "work/r7f_iv0_a''${a}.cyc")"
+              r1="$(cat "work/r7f_iv1_a''${a}.cyc")"
+              r2="$(cat "work/r7f_iv2_a''${a}.cyc")"
+              echo "RV32IC HARDEN_MASK=0x7F algo ''${a} cycles across 3 IVs: ''${r0}, ''${r1}, ''${r2}"
+              test "$r0" = "$r1"
+              test "$r0" = "$r2"
+            done
 
-            echo "=== Stack Headroom Assertions (min_sp > image_end) ==="
-            python3 - "${bitstreamDefault}/rom_stats.txt" "${bitstreamHardened}/rom_stats.txt" <<'PY'
+            echo "=== Glitch & Computational Fault-Sensor Lockout Assertions ==="
+            for flog in work/fault_*.log; do
+              cat "$flog"
+              grep -q "FAULT SENSOR PASS" "$flog"
+            done
+
+            echo "=== RV32IC Stack Headroom Assertions (min_sp > image_end) ==="
+            python3 - "${bitstreamRv32Default}/rom_stats.txt" "${bitstreamRv32Hardened}/rom_stats.txt" <<'PY'
             import glob
             import re
             import sys
@@ -479,26 +638,26 @@
                 text = open(path).read()
                 return int(re.search(r"end=0x([0-9a-f]+)", text).group(1), 16)
 
-            end_def = get_end(sys.argv[1])
-            end_sc1 = get_end(sys.argv[2])
-            min_def = 0xFFFF
-            min_sc1 = 0xFFFF
+            end_r00 = get_end(sys.argv[1])
+            end_r7f = get_end(sys.argv[2])
+            min_r00 = 0xFFFF
+            min_r7f = 0xFFFF
 
-            for p in sorted(glob.glob("work/def_*.log")):
+            for p in sorted(glob.glob("work/r00_*.log")):
                 sp = int(re.search(r"min_sp=0x([0-9a-f]+)", open(p).read()).group(1), 16)
-                assert sp > end_def, f"{p}: stack 0x{sp:x} <= end 0x{end_def:x}"
-                min_def = min(min_def, sp)
+                assert sp > end_r00, f"{p}: stack 0x{sp:x} <= end 0x{end_r00:x}"
+                min_r00 = min(min_r00, sp)
 
-            for p in sorted(glob.glob("work/sc1_*.log")):
+            for p in sorted(glob.glob("work/r7f_*.log")):
                 sp = int(re.search(r"min_sp=0x([0-9a-f]+)", open(p).read()).group(1), 16)
-                assert sp > end_sc1, f"{p}: stack 0x{sp:x} <= end 0x{end_sc1:x}"
-                min_sc1 = min(min_sc1, sp)
+                assert sp > end_r7f, f"{p}: stack 0x{sp:x} <= end 0x{end_r7f:x}"
+                min_r7f = min(min_r7f, sp)
 
             print(
-                f"Stack headroom OK: default margin={min_def - end_def} B "
-                f"(min_sp=0x{min_def:04x} > end=0x{end_def:04x}), "
-                f"hardened margin={min_sc1 - end_sc1} B "
-                f"(min_sp=0x{min_sc1:04x} > end=0x{end_sc1:04x})"
+                f"RV32IC stack headroom OK: default margin={min_r00 - end_r00} B "
+                f"(min_sp=0x{min_r00:04x} > end=0x{end_r00:04x}), "
+                f"hardened margin={min_r7f - end_r7f} B "
+                f"(min_sp=0x{min_r7f:04x} > end=0x{end_r7f:04x})"
             )
             PY
             runHook postBuild
@@ -517,12 +676,16 @@
         packages = {
           default = bitstreamDefault;
           hardened = bitstreamHardened;
+          rv32-default = bitstreamRv32Default;
+          rv32-hardened = bitstreamRv32Hardened;
           rust-kernel = rustKernel;
         };
 
         checks = {
           bitstream-default = bitstreamDefault;
           bitstream-hardened = bitstreamHardened;
+          bitstream-rv32-default = bitstreamRv32Default;
+          bitstream-rv32-hardened = bitstreamRv32Hardened;
           formatting = formattingCheck;
           key-validity = keyValidityCheck;
           lint = lintCheck;

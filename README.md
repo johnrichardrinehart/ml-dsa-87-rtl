@@ -1,12 +1,12 @@
 # ml-dsa-87-rtl
 
-`ml-dsa-87-rtl` implements a compact cryptographic key-generation core for the Lattice `iCE40UP5K-SG48` FPGA on the UPduino v3.1 board. One bitstream generates keys for seven post-quantum and elliptic-curve algorithms: ML-DSA-44, ML-DSA-65, ML-DSA-87, Ed25519, P-256, P-384, and P-521.
+`ml-dsa-87-rtl` implements a cryptographic key-generation core for the Lattice `iCE40UP5K-SG48` FPGA on the UPduino v3.1 board. One bitstream generates keys for seven algorithms: ML-DSA-44, ML-DSA-65, ML-DSA-87, Ed25519, P-256, P-384, and P-521. `rtl/upduino_v3_1.pcf` isolates all board-specific pin assignments.
 
-CIRCT lowers the `rtl/crypto_alu.mlir` multiply-accumulate datapath to SystemVerilog, and an EBR-backed RV32IC processor executes freestanding firmware from `rtl/fw_rom.hex`. `rtl/upduino_v3_1.pcf` holds all board-specific pin assignments and keeps the register-transfer-level modules portable.
+By default (`USE_RV32=0`), CIRCT lowers `rtl/pqc_ecc_core.mlir` to a CPU-free hardware engine. This engine reads a 16-bit cryptographic state table from EBR memory and uses zero RISC-V logic or C firmware. When `USE_RV32=1`, an EBR-backed RV32IC processor runs freestanding C firmware (`fw/keygen_fw.c`) alongside the CIRCT multiply-accumulate unit (`rtl/crypto_alu.mlir`).
 
 ## Supported Algorithms
 
-When you pulse `start`, drive the target algorithm code on `algo_sel[2:0]`:
+Before you pulse `start`, drive the target algorithm code on `algo_sel[2:0]`:
 
 | `algo_sel` | Algorithm | Standard                                      | Output Format (`pk \|\| sk`)                 | Output Size |
 | :--------- | :-------- | :-------------------------------------------- | :------------------------------------------- | ----------: |
@@ -18,34 +18,51 @@ When you pulse `start`, drive the target algorithm code on `algo_sel[2:0]`:
 | `3'd5`     | P-384     | FIPS 186-5 A.2.2 (`SHAKE256(seed \|\| 0x05)`) | `0x04 \|\| X \|\| Y` (97 B) \|\| `d` (48 B)  |       145 B |
 | `3'd6`     | P-521     | FIPS 186-5 A.2.2 (`SHAKE256(seed \|\| 0x06)`) | `0x04 \|\| X \|\| Y` (133 B) \|\| `d` (66 B) |       199 B |
 
-## Build-Time Parameterization and Utilization (`iCE40UP5K-SG48`)
+## Build-Time Parameterization and Hardening (`HARDEN_MASK`)
 
-The design exposes two build-time parameters across RTL (`rtl/pqc_ecc_ice40.sv`), firmware (`fw/keygen_fw.c`), and Nix (`flake.nix`):
+Three build-time parameters configure the core in `rtl/pqc_ecc_ice40.sv` and `flake.nix`:
 
-- `SC_HARDENED` (`0` default, `1` hardened) enables a shadow 72-bit MAC accumulator in `rtl/crypto_alu.mlir` and fixed 31-cycle constant-time shifts in `rtl/tiny_rv32.sv`. Firmware adds branchless modular reductions, projective coordinate blinding, and fixed-length complete scalar multiplication.
-- `MEM_WORDS` (`2048` default = 16 EBRs, multiple of 32 words) sets the unified EBR memory depth with zero extra register-file logic.
+- `USE_RV32` (`0` default, `1` optional) selects the CPU-free CIRCT engine (`0`) or the RV32IC softcore (`1`).
+- `HARDEN_MASK` (`0x00` to `0x7F`, `0` default) enables orthogonal side-channel and fault protections by bit position.
+- `MEM_WORDS` and `UCODE_WORDS` set the 32-bit data EBR depth and 16-bit state-table EBR depth.
 
-| Configuration              | `ICESTORM_LC` (`/ 5,280`) | `SB_RAM40_4K` (`/ 30`) | `SB_SPRAM256KA` (`/ 4`) | `SB_MAC16` (`/ 8`) | `SB_IO` (`/ 39`) |    `Fmax` |
-| :------------------------- | ------------------------: | ---------------------: | ----------------------: | -----------------: | ---------------: | --------: |
-| Default (`SC_HARDENED=0`)  |             1,341 (25.4%) |             16 (53.3%) |                0 (0.0%) |           0 (0.0%) |       25 (64.1%) | 19.53 MHz |
-| Hardened (`SC_HARDENED=1`) |             1,554 (29.4%) |             16 (53.3%) |                0 (0.0%) |           0 (0.0%) |       25 (64.1%) | 14.79 MHz |
+| Bit | Mask   | Flag                  | Protection Mechanism                                                                                                    |
+| --: | :----- | :-------------------- | :---------------------------------------------------------------------------------------------------------------------- |
+| `0` | `0x01` | `HARDEN_CT_TIMING`    | Uses fixed-latency shifts and rotates, branchless modular reductions, and complete double-and-always-add scalar loops.  |
+| `1` | `0x02` | `HARDEN_MAC_POWER`    | Drives a complementary 72-bit shadow MAC accumulator on zero multiplier bits to balance carry transitions.              |
+| `2` | `0x04` | `HARDEN_ECC_BLIND`    | Applies Coron projective coordinate randomization (`(X*r, Y*r, Z*r)`) across all four elliptic curves.                  |
+| `3` | `0x08` | `HARDEN_BOOL_MASK`    | Masks secret ML-DSA seeds, Keccak inputs, and ECC secret scalars in two XOR shares from a hardware Galois LFSR.         |
+| `4` | `0x10` | `HARDEN_ARITH_MASK`   | Splits ML-DSA NTT polynomials (`(s1 - m) + m mod q`) and ECC secret scalars (`[d0]G + [d1]G`) into two additive shares. |
+| `5` | `0x20` | `HARDEN_GLITCH_SENSE` | Instantiates a 16-stage `SB_LUT4` delay-line canary, inverted dual-rail control latches, and protocol/illegal-op traps. |
+| `6` | `0x40` | `HARDEN_FAULT_CHECK`  | Verifies curve equations, non-identity points, loop counters, and dual-pass `t1` row digests before secret output.      |
+
+## Post-Place-and-Route Utilization (`iCE40UP5K-SG48`, 12 MHz Target)
+
+| Package (`USE_RV32`, `HARDEN_MASK`)    | `ICESTORM_LC` (`/ 5,280`) | `SB_RAM40_4K` (`/ 30`) | `SB_SPRAM256KA` (`/ 4`) | `SB_MAC16` (`/ 8`) | `SB_IO` (`/ 39`) |    `Fmax` |
+| :------------------------------------- | ------------------------: | ---------------------: | ----------------------: | -----------------: | ---------------: | --------: |
+| `default` (`USE_RV32=0`, `0x00`)       |             1,273 (24.1%) |             14 (46.7%) |                0 (0.0%) |           0 (0.0%) |       26 (66.7%) | 19.73 MHz |
+| `hardened` (`USE_RV32=0`, `0x7F`)      |             1,679 (31.8%) |             15 (50.0%) |                0 (0.0%) |           0 (0.0%) |       26 (66.7%) | 17.80 MHz |
+| `rv32-default` (`USE_RV32=1`, `0x00`)  |             1,361 (25.8%) |             16 (53.3%) |                0 (0.0%) |           0 (0.0%) |       26 (66.7%) | 19.36 MHz |
+| `rv32-hardened` (`USE_RV32=1`, `0x7F`) |             1,808 (34.2%) |             20 (66.7%) |                0 (0.0%) |           0 (0.0%) |       26 (66.7%) | 15.24 MHz |
 
 ## Build and Verification
 
-Run the full synthesis, timing, algebraic key-validity, and cycle-invariance checks from any directory:
+Run the synthesis, timing, algebraic key-validity, cycle-invariance, and fault-sensor checks from any directory:
 
 ```sh
 nix flake check "git+file://$HOME/code/dev-worktrees/github.com/johnrichardrinehart/ml-dsa-87-rtl/main"
 ```
 
-Build the default or side-channel-hardened bitstream package:
+Build any of the four FPGA bitstream packages from any directory:
 
 ```sh
 nix build --no-link "git+file://$HOME/code/dev-worktrees/github.com/johnrichardrinehart/ml-dsa-87-rtl/main#default"
 nix build --no-link "git+file://$HOME/code/dev-worktrees/github.com/johnrichardrinehart/ml-dsa-87-rtl/main#hardened"
+nix build --no-link "git+file://$HOME/code/dev-worktrees/github.com/johnrichardrinehart/ml-dsa-87-rtl/main#rv32-default"
+nix build --no-link "git+file://$HOME/code/dev-worktrees/github.com/johnrichardrinehart/ml-dsa-87-rtl/main#rv32-hardened"
 ```
 
-Enter the interactive development shell from any directory:
+Open the development shell from any directory:
 
 ```sh
 nix develop "git+file://$HOME/code/dev-worktrees/github.com/johnrichardrinehart/ml-dsa-87-rtl/main"
@@ -54,10 +71,12 @@ nix develop "git+file://$HOME/code/dev-worktrees/github.com/johnrichardrinehart/
 ## Hardware Interface Contract
 
 1. Supply a 12 MHz clock on `clk` (UPduino v3.1 pin 20).
-2. Drive all synchronous control inputs on `clk` rising edges.
-3. Assert `rst` high for at least four `clk` cycles.
-4. Deassert `rst`.
-5. Stream 32 caller-supplied entropic seed bytes on `seed_byte[7:0]` with `seed_we` high for 32 `clk` cycles.
-6. Set `algo_sel[2:0]` to the target algorithm code.
+2. Change all synchronous control inputs on `clk` rising edges.
+3. Hold `rst` high for at least four `clk` cycles.
+4. Drive `rst` low.
+5. With `seed_we` high, drive 32 entropic seed bytes on `seed_byte[7:0]`, one byte per `clk` cycle.
+6. Drive `algo_sel[2:0]` with the target algorithm code.
 7. Pulse `start` high for one `clk` cycle.
-8. While `done` is low, capture `key_byte[7:0]` on each `clk` cycle where `key_valid` is high.
+8. While `done` and `fault` are low, capture `key_byte[7:0]` on every `clk` cycle where `key_valid` is high.
+9. If `fault` goes high (UPduino v3.1 pin 9), discard all captured output bytes.
+10. After a `fault` event, assert `rst` to clear the sticky lockout.
