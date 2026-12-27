@@ -1,3 +1,11 @@
+mod checks;
+mod circt_asm;
+mod circt_core;
+mod circt_progs_dsa;
+mod circt_progs_ecc;
+mod elf_rom;
+mod mlir_builder;
+
 use libcrux_ml_dsa::{ml_dsa_44, ml_dsa_65, ml_dsa_87};
 use std::env;
 use std::fmt::Write as _;
@@ -1244,27 +1252,50 @@ fn generate_golden_files(out_dir: &Path) {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() >= 2 && args[1] == "--validate" {
-        assert_eq!(
-            args.len(),
-            5,
-            "Usage: ml-dsa-87-kernel --validate <algo> <64-char-seed-hex> <key_hex_file>"
-        );
-        self_test_kats();
-        let algo: u32 = args[2].parse().unwrap();
-        let seed_vec = hex_decode(&args[3]);
-        let seed: [u8; 32] = seed_vec.try_into().expect("Expected 32-byte seed hex");
-        let raw = read_hex_file(Path::new(&args[4]));
-        validate_hw_output(algo, &seed, &raw);
-        return;
+    if args.len() >= 2 {
+        match args[1].as_str() {
+            "--gen-circt-core" => {
+                mlir_builder::run_gen_circt_core_cli(&args[2..]);
+                return;
+            }
+            "--build-rom" => {
+                elf_rom::run_build_rom_cli(&args[2..]);
+                return;
+            }
+            "--check-pnr" => {
+                checks::run_check_pnr_cli(&args[2..]);
+                return;
+            }
+            "--check-stack" => {
+                checks::run_check_stack_cli(&args[2..]);
+                return;
+            }
+            "--validate" => {
+                assert_eq!(
+                    args.len(),
+                    5,
+                    "Usage: ml-dsa-87-kernel --validate <algo> <64-char-seed-hex> <key_hex_file>"
+                );
+                self_test_kats();
+                let algo: u32 = args[2].parse().unwrap();
+                let seed_vec = hex_decode(&args[3]);
+                let seed: [u8; 32] = seed_vec.try_into().expect("Expected 32-byte seed hex");
+                let raw = read_hex_file(Path::new(&args[4]));
+                validate_hw_output(algo, &seed, &raw);
+                return;
+            }
+            _ => {}
+        }
     }
 
     self_test_kats();
     println!("KAT self-tests PASSED (RFC 8032 Ed25519 + RFC 6979 P-256/P-384/P-521).");
-    let out_dir = if args.len() > 1 {
+    let out_dir = if args.len() >= 3 && args[1] == "--gen-golden" {
+        Path::new(&args[2]).to_path_buf()
+    } else if args.len() > 1 {
         Path::new(&args[1]).to_path_buf()
     } else {
-        Path::new("../rtl/golden").to_path_buf()
+        Path::new("build/golden").to_path_buf()
     };
     generate_golden_files(&out_dir);
 }
