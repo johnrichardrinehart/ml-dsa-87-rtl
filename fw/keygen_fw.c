@@ -1523,7 +1523,7 @@ static void run_one_keygen(uint32_t algo) {
 }
 
 #ifndef GOLDEN_DIR
-#define GOLDEN_DIR "rtl/golden"
+#define GOLDEN_DIR "build/golden"
 #endif
 
 int main(void) {

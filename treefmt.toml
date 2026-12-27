@@ -11,11 +11,6 @@ includes = ["*.md"]
 command = "nixfmt"
 includes = ["*.nix"]
 
-[formatter.python]
-command = "ruff"
-options = ["format"]
-includes = ["*.py"]
-
 [formatter.rust]
 command = "rustfmt"
 options = ["--edition", "2021"]

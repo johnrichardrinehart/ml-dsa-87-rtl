@@ -2,7 +2,7 @@
 
 `ml-dsa-87-rtl` implements a cryptographic key-generation core for the Lattice `iCE40UP5K-SG48` FPGA on the UPduino v3.1 board. One bitstream generates keys for seven algorithms: ML-DSA-44, ML-DSA-65, ML-DSA-87, Ed25519, P-256, P-384, and P-521. `rtl/upduino_v3_1.pcf` isolates all board-specific pin assignments.
 
-By default (`USE_RV32=0`), CIRCT lowers `rtl/pqc_ecc_core.mlir` to a CPU-free hardware engine. This engine reads a 16-bit cryptographic state table from EBR memory and uses zero RISC-V logic or C firmware. When `USE_RV32=1`, an EBR-backed RV32IC processor runs freestanding C firmware (`fw/keygen_fw.c`) alongside the CIRCT multiply-accumulate unit (`rtl/crypto_alu.mlir`).
+By default (`USE_RV32=0`), `rust-kernel` generates the CIRCT MLIR hardware core and 16-bit EBR state tables at build time. CIRCT lowers that MLIR module to SystemVerilog with zero RISC-V logic or C firmware. When `USE_RV32=1`, an EBR-backed RV32IC processor runs freestanding C firmware (`fw/keygen_fw.c`) alongside the CIRCT multiply-accumulate unit (`rtl/crypto_alu.mlir`).
 
 ## Supported Algorithms
 

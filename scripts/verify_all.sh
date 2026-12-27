@@ -26,12 +26,14 @@ fi
 MEM_TOP=$((MEM_WORDS * 4))
 
 mkdir -p build
-echo "[1/6] Generate 7-algorithm golden vectors from libcrux-ml-dsa and FIPS/RFC reference"
-(cd rust-kernel && cargo run --release)
+echo "[1/6] Build Rust generator/kernel and generate 7-algorithm golden vectors"
+(cd rust-kernel && cargo build --release)
+KERNEL="$ROOT/rust-kernel/target/release/ml-dsa-87-kernel"
+"$KERNEL" --gen-golden build/golden
 
 if [[ "$USE_RV32" == "1" ]]; then
   echo "[2/6] Verify freestanding RV32IC firmware on host and build EBR image (HARDEN_MASK=${HM_INT})"
-  clang -O2 -DHOST_TEST -DHARDEN_MASK="${HM_INT}" fw/keygen_fw.c -o build/host_keygen_fw
+  clang -O2 -DHOST_TEST -DGOLDEN_DIR="\"build/golden\"" -DHARDEN_MASK="${HM_INT}" fw/keygen_fw.c -o build/host_keygen_fw
   ./build/host_keygen_fw
 
   NIX_HARDENING_ENABLE="" clang \
@@ -43,15 +45,18 @@ if [[ "$USE_RV32" == "1" ]]; then
     -DMEM_TOP="${MEM_TOP}u" -DHARDEN_MASK="${HM_INT}" \
     -c fw/keygen_fw.c -o build/keygen_fw.o
 
-  python3 fw/build_rom.py build/keygen_fw.o build/fw_rom.hex \
+  "$KERNEL" --build-rom build/keygen_fw.o build/fw_rom.hex \
     --mem-top "$MEM_TOP" --pad-to-mem-top --seed-in-regs --fixed-ws-size 2164 --ws-base 0x02b0
+  "$KERNEL" --gen-circt-core \
+    --out-data-rom build/circt_data_rom.hex \
+    --out-ucode-rom build/circt_ucode_rom.hex \
+    --out-mlir build/pqc_ecc_core.mlir >/dev/null
   ROM_PATH="build/fw_rom.hex"
-  UCODE_PATH="rtl/circt_ucode_rom.hex"
-  cp rtl/pqc_ecc_core.mlir build/pqc_ecc_core.mlir
+  UCODE_PATH="build/circt_ucode_rom.hex"
   SIM_EXTRA_CFLAGS=""
 else
   echo "[2/6] Generate CPU-free CIRCT MLIR hardware core and EBR tables (HARDEN_MASK=${HM_INT})"
-  PYTHONPATH=rtl python3 rtl/gen_circt_core.py \
+  "$KERNEL" --gen-circt-core \
     --mem-words "$MEM_WORDS" \
     --ucode-words "$UCODE_WORDS" \
     --harden-mask "$HM_INT" \
@@ -98,7 +103,7 @@ yosys -q -p "read_verilog build/pqc_ecc_post_pnr_raw.v; proc; write_verilog -noa
 
 echo "[5/6] Run 7-algorithm parallel Verilator RTL simulation (17,881 output bytes)"
 rm -rf build/obj_rtl
-verilator --cc --exe --build -j 8 -Wall -O3 \
+verilator --cc --exe --build -j 8 -MAKEFLAGS "VM_PARALLEL_BUILDS=1" -Wall -O3 \
   -CFLAGS "-O3 ${SIM_EXTRA_CFLAGS} -DMEM_WORDS_PARAM=${MEM_WORDS}" \
   --top-module pqc_ecc_ice40 \
   -GUSE_RV32="${USE_RV32}" -GMEM_WORDS="${MEM_WORDS}" -GUCODE_WORDS="${UCODE_WORDS}" \
@@ -119,7 +124,7 @@ done
 echo "[6/6] Run post-bitstream gate-level Verilator simulation from unpacked .bin"
 rm -rf build/obj_post_pnr
 CELLS_SIM="$(yosys-config --datdir)/ice40/cells_sim.v"
-verilator --cc --exe --build -j 8 -O3 -Wno-fatal -CFLAGS "-O3 -DPOST_PNR" \
+verilator --cc --exe --build -j 8 -MAKEFLAGS "VM_PARALLEL_BUILDS=1" -O3 -Wno-fatal -CFLAGS "-O3 -DPOST_PNR" \
   --top-module pqc_ecc_ice40 \
   --Mdir build/obj_post_pnr -o Vsim_post_pnr \
   "$CELLS_SIM" build/pqc_ecc_post_pnr.v rtl/sim_main.cpp

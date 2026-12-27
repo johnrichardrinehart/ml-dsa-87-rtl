@@ -1,9 +1,13 @@
 /build/
 /obj_dir/
 /rtl/obj_dir/
+/rtl/golden/
 /rtl/*.asc
 /rtl/*.bin
+/rtl/*.hex
 /rtl/*.json
+/rtl/*_circt.sv
 /rtl/*_post_pnr.v
+/rtl/pqc_ecc_core.mlir
 /rust-kernel/target/
 *.o

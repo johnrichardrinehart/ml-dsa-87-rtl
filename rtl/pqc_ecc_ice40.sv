@@ -16,8 +16,10 @@ module pqc_ecc_ice40 #(
     parameter integer MEM_WORDS = USE_RV32 ? 2048 : 1024,
     parameter integer UCODE_WORDS = 1536,
     parameter integer HARDEN_MASK = 0,
-    parameter logic [8*256-1:0] ROM_HEX = USE_RV32 ? "rtl/fw_rom.hex" : "rtl/circt_data_rom.hex",
-    parameter logic [8*256-1:0] UCODE_HEX = "rtl/circt_ucode_rom.hex"
+    parameter logic [8*256-1:0] ROM_HEX     = USE_RV32
+        ? "build/fw_rom.hex"
+        : "build/circt_data_rom.hex",
+    parameter logic [8*256-1:0] UCODE_HEX = "build/circt_ucode_rom.hex"
 ) (
     input  wire       clk,
     input  wire       rst,

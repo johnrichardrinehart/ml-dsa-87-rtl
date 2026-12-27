@@ -76,7 +76,7 @@ std::vector<uint8_t> parse_seed_hex(const char *hex) {
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     int target_algo = -1;
-    const char *golden_dir = "rtl/golden";
+    const char *golden_dir = "build/golden";
     const char *seed_hex_arg = nullptr;
     const char *dump_key_path = nullptr;
     const char *cycles_out_path = nullptr;

@@ -15,8 +15,8 @@ module tb_pqc_ecc;
   wire       fault;
 
   pqc_ecc_ice40 #(
-      .ROM_HEX  ("rtl/circt_data_rom.hex"),
-      .UCODE_HEX("rtl/circt_ucode_rom.hex")
+      .ROM_HEX  ("build/circt_data_rom.hex"),
+      .UCODE_HEX("build/circt_ucode_rom.hex")
   ) dut (
       .clk      (clk),
       .rst      (rst),
@@ -75,14 +75,14 @@ module tb_pqc_ecc;
   longint unsigned cyc;
 
   initial begin
-    $readmemh("rtl/golden/seed.hex", seed_mem);
-    $readmemh("rtl/golden/algo0_mldsa44.hex", exp_algo0);
-    $readmemh("rtl/golden/algo1_mldsa65.hex", exp_algo1);
-    $readmemh("rtl/golden/algo2_mldsa87.hex", exp_algo2);
-    $readmemh("rtl/golden/algo3_ed25519.hex", exp_algo3);
-    $readmemh("rtl/golden/algo4_p256.hex", exp_algo4);
-    $readmemh("rtl/golden/algo5_p384.hex", exp_algo5);
-    $readmemh("rtl/golden/algo6_p521.hex", exp_algo6);
+    $readmemh("build/golden/seed.hex", seed_mem);
+    $readmemh("build/golden/algo0_mldsa44.hex", exp_algo0);
+    $readmemh("build/golden/algo1_mldsa65.hex", exp_algo1);
+    $readmemh("build/golden/algo2_mldsa87.hex", exp_algo2);
+    $readmemh("build/golden/algo3_ed25519.hex", exp_algo3);
+    $readmemh("build/golden/algo4_p256.hex", exp_algo4);
+    $readmemh("build/golden/algo5_p384.hex", exp_algo5);
+    $readmemh("build/golden/algo6_p521.hex", exp_algo6);
 
     repeat (4) @(posedge clk);
     rst <= 1'b0;
