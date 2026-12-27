@@ -39,6 +39,25 @@
           rustc = rustToolchain;
         };
 
+        yosys = pkgs.yosys.overrideAttrs (old: {
+          patches = (old.patches or [ ]) ++ [ ./patches/yosys-ice40-cells-sim-wall.patch ];
+          doCheck = false;
+        });
+
+        icestorm = pkgs.icestorm.overrideAttrs (old: {
+          version = "0-unstable-2026-12-11";
+          src = pkgs.fetchFromGitHub {
+            owner = "YosysHQ";
+            repo = "icestorm";
+            rev = "3e2956fe3bb7d216d3e796a3ad5e8e122b7ae1a7";
+            hash = "sha256-YNx0Koz1mA5+cycdmfArSkLUZZFmZIuJS/s9qRpp7KA=";
+          };
+          patchPhase = ''
+            ${old.patchPhase or ""}
+            patch -p1 < ${./patches/icestorm-icebox-vlog-wall.patch}
+          '';
+        });
+
         dprintMd = pkgs.writeShellScriptBin "dprint-md" ''
           set -euo pipefail
           DPRINT_CACHE_DIR="$(mktemp -d)"
@@ -130,14 +149,15 @@
             llvmPkgs.llvm
             pkgs.circt
             pkgs.deadnix
+            pkgs.iverilog
             pkgs.shellcheck
             pkgs.statix
             pkgs.taplo
             pkgs.typos
             pkgs.verible
             pkgs.verilator
-            pkgs.yosys
             rustKernel
+            yosys
           ];
           buildPhase = ''
             runHook preBuild
@@ -226,6 +246,13 @@
 
             verible-verilog-lint --rules_config=.rules.verible_lint rtl/*.sv
 
+            JOBS="''${NIX_BUILD_CORES:-4}"
+            CELLS_SIM="$(yosys-config --datdir)/ice40/cells_sim.v"
+            iverilog -g2012 -t null "$CELLS_SIM"
+            # shellcheck disable=SC2086
+            verilator --cc --build -j "$JOBS" -MAKEFLAGS "${verilatorMakeFlags}" \
+              ${verilatorSvFlags} -O3 -CFLAGS "${verilatorCxxFlags}" \
+              --Mdir "$TMP_LINT/vcells" "$CELLS_SIM"
 
             for vflags in \
               "-GUSE_RV32=0 -GMEM_WORDS=1024 -GUCODE_WORDS=1536 -GHARDEN_MASK=0" \
@@ -310,12 +337,12 @@
             src = hdlSrc;
             hardeningDisable = [ "all" ];
             nativeBuildInputs = [
+              icestorm
               llvmPkgs.llvm
               pkgs.circt
-              pkgs.icestorm
               pkgs.nextpnr
-              pkgs.yosys
               rustKernel
+              yosys
             ];
 
             buildPhase = ''
@@ -457,14 +484,16 @@
           src = hdlSrc;
           hardeningDisable = [ "all" ];
           nativeBuildInputs = [
+            icestorm
             pkgs.verilator
             rustKernel
+            yosys
           ];
 
           buildPhase = ''
             runHook preBuild
             JOBS="''${NIX_BUILD_CORES:-4}"
-            mkdir -p work/c00 work/c7f
+            mkdir -p work/c00 work/c7f work/post_pnr
 
             echo "=== Post-P&R Area Superiority Assertions (CPU-Free CIRCT vs RV32IC) ==="
             ml-dsa-87-kernel --check-pnr \
@@ -485,6 +514,10 @@
             cp "${bitstreamRv32Default}/fw_rom.hex" work/rv32_fw_00.hex
             cp "${bitstreamRv32Hardened}/fw_rom.hex" work/rv32_fw_7f.hex
 
+            iceunpack "${bitstreamDefault}/pqc_ecc_ice40.bin" work/unpacked.asc
+            icebox_vlog -d sg48 -p rtl/upduino_v3_1.pcf -c -n pqc_ecc_ice40 -s \
+              work/unpacked.asc > work/post_pnr/pqc_ecc_ice40.v
+            CELLS_SIM="$(yosys-config --datdir)/ice40/cells_sim.v"
 
             # shellcheck disable=SC2086
             verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "${verilatorMakeFlags}" \
@@ -526,6 +559,13 @@
               --Mdir work/obj_r7f -o Vsim_r7f \
               work/crypto_alu.sv work/c00/pqc_ecc_circt_core.sv rtl/tiny_rv32.sv rtl/pqc_ecc_ice40.sv rtl/sim_main.cpp
 
+            # shellcheck disable=SC2086
+            verilator --cc --exe --build -j "$JOBS" -MAKEFLAGS "${verilatorMakeFlags}" \
+              ${verilatorSvFlags} -O3 \
+              -CFLAGS "${verilatorCxxFlags} -DPOST_PNR" \
+              --top-module pqc_ecc_ice40 \
+              --Mdir work/obj_post_pnr -o Vsim_post_pnr \
+              "$CELLS_SIM" work/post_pnr/pqc_ecc_ice40.v rtl/sim_main.cpp
 
             ml-dsa-87-kernel --gen-golden work/golden
             IV0="$(tr -d '\n ' < work/golden/seed.hex)"
@@ -595,6 +635,11 @@
             ./work/obj_r7f/Vsim_r7f --golden-dir work/golden --algo 4 --inject-math-fault 25000000 455 > work/fault_rv32_ecc.log 2>&1 &
             pids+=($!)
 
+            for a in 3 4; do
+              ./work/obj_post_pnr/Vsim_post_pnr --algo "$a" --seed-hex "$IV0" \
+                --dump-key "work/pnr_iv0_a''${a}.hex" > "work/pnr_iv0_a''${a}.log" 2>&1 &
+              pids+=($!)
+            done
 
             for pid in "''${pids[@]}"; do
               wait "$pid"
@@ -647,6 +692,11 @@
               test "$r0" = "$r2"
             done
 
+            echo "=== Post-Bitstream Gate-Level (-Wall cells_sim.v) Key Equivalence ==="
+            for a in 3 4; do
+              cat "work/pnr_iv0_a''${a}.log"
+              cmp -s "work/c00_iv0_a''${a}.hex" "work/pnr_iv0_a''${a}.hex"
+            done
 
             echo "=== Glitch & Computational Fault-Sensor Lockout Assertions ==="
             for flog in work/fault_*.log; do
@@ -693,6 +743,7 @@
 
         devShells.default = pkgs.mkShell.override { inherit (llvmPkgs) stdenv; } {
           packages = [
+            icestorm
             llvmPkgs.clang-tools
             llvmPkgs.clang
             llvmPkgs.llvm
@@ -711,9 +762,8 @@
             pkgs.verible
             pkgs.verilator
             rustToolchain
-            pkgs.icestorm
-            pkgs.yosys
             treefmtBin
+            yosys
           ];
         };
       }

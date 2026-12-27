@@ -33,12 +33,12 @@ KERNEL="$ROOT/rust-kernel/target/release/ml-dsa-87-kernel"
 
 if [[ "$USE_RV32" == "1" ]]; then
   echo "[2/6] Verify freestanding RV32IC firmware on host and build EBR image (HARDEN_MASK=${HM_INT})"
-  clang -O2 -DHOST_TEST -DGOLDEN_DIR="\"build/golden\"" -DHARDEN_MASK="${HM_INT}" fw/keygen_fw.c -o build/host_keygen_fw
+  clang -std=c23 -O2 -DHOST_TEST -DGOLDEN_DIR="\"build/golden\"" -DHARDEN_MASK="${HM_INT}" fw/keygen_fw.c -o build/host_keygen_fw
   ./build/host_keygen_fw
 
   NIX_HARDENING_ENABLE="" clang \
     --target=riscv32-unknown-elf -march=rv32ic -mabi=ilp32 -mcmodel=medlow \
-    -Oz -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -fno-pie -mrelax \
+    -std=c23 -Oz -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -fno-pie -mrelax \
     -msave-restore -mllvm -enable-machine-outliner \
     -ffixed-x24 -ffixed-x25 -ffixed-x26 -ffixed-x27 \
     -ffixed-x28 -ffixed-x29 -ffixed-x30 -ffixed-x31 \
@@ -97,14 +97,19 @@ grep -q "ICESTORM_DSP:[[:space:]]*0/" build/nextpnr.log
 
 icepack build/pqc_ecc_ice40.asc build/pqc_ecc_ice40.bin
 iceunpack build/pqc_ecc_ice40.bin build/pqc_ecc_unpacked.asc
+mkdir -p build/post_pnr
 icebox_vlog -d sg48 -p rtl/upduino_v3_1.pcf -c -n pqc_ecc_ice40 -s \
-  build/pqc_ecc_unpacked.asc >build/pqc_ecc_post_pnr_raw.v
-yosys -q -p "read_verilog build/pqc_ecc_post_pnr_raw.v; proc; write_verilog -noattr build/pqc_ecc_post_pnr.v"
+  build/pqc_ecc_unpacked.asc >build/post_pnr/pqc_ecc_ice40.v
+
+VERILATOR_MAKEFLAGS="CXX=clang++ LINK=clang++ VM_PARALLEL_BUILDS=1"
+VERILATOR_SV_FLAGS=(--language 1800-2023 -Wall -O3)
+VERILATOR_CXX_BASE="-std=c++23 -O3 -Wno-unknown-warning-option"
 
 echo "[5/6] Run 7-algorithm parallel Verilator RTL simulation (17,881 output bytes)"
 rm -rf build/obj_rtl
-verilator --cc --exe --build -j 8 -MAKEFLAGS "VM_PARALLEL_BUILDS=1" -Wall -O3 \
-  -CFLAGS "-O3 ${SIM_EXTRA_CFLAGS} -DMEM_WORDS_PARAM=${MEM_WORDS}" \
+verilator --cc --exe --build -j 8 -MAKEFLAGS "$VERILATOR_MAKEFLAGS" \
+  "${VERILATOR_SV_FLAGS[@]}" \
+  -CFLAGS "${VERILATOR_CXX_BASE} ${SIM_EXTRA_CFLAGS} -DMEM_WORDS_PARAM=${MEM_WORDS}" \
   --top-module pqc_ecc_ice40 \
   -GUSE_RV32="${USE_RV32}" -GMEM_WORDS="${MEM_WORDS}" -GUCODE_WORDS="${UCODE_WORDS}" \
   -GHARDEN_MASK="${HM_INT}" -GROM_HEX="\"${ROM_PATH}\"" -GUCODE_HEX="\"${UCODE_PATH}\"" \
@@ -124,10 +129,12 @@ done
 echo "[6/6] Run post-bitstream gate-level Verilator simulation from unpacked .bin"
 rm -rf build/obj_post_pnr
 CELLS_SIM="$(yosys-config --datdir)/ice40/cells_sim.v"
-verilator --cc --exe --build -j 8 -MAKEFLAGS "VM_PARALLEL_BUILDS=1" -O3 -Wno-fatal -CFLAGS "-O3 -DPOST_PNR" \
+verilator --cc --exe --build -j 8 -MAKEFLAGS "$VERILATOR_MAKEFLAGS" \
+  "${VERILATOR_SV_FLAGS[@]}" \
+  -CFLAGS "${VERILATOR_CXX_BASE} -DPOST_PNR" \
   --top-module pqc_ecc_ice40 \
   --Mdir build/obj_post_pnr -o Vsim_post_pnr \
-  "$CELLS_SIM" build/pqc_ecc_post_pnr.v rtl/sim_main.cpp
+  "$CELLS_SIM" build/post_pnr/pqc_ecc_ice40.v rtl/sim_main.cpp
 
 ppids=()
 for a in 3 4; do

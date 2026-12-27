@@ -1,5 +1,5 @@
 [files]
-extend-exclude = ["*.hex"]
+extend-exclude = ["*.hex", "patches/*.patch"]
 
 [default.extend-identifiers]
 ElfRela = "ElfRela"
