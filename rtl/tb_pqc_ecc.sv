@@ -12,8 +12,12 @@ module tb_pqc_ecc;
   wire [7:0] key_byte;
   wire       key_valid;
   wire       done;
+  wire       fault;
 
-  pqc_ecc_ice40 dut (
+  pqc_ecc_ice40 #(
+      .ROM_HEX  ("rtl/circt_data_rom.hex"),
+      .UCODE_HEX("rtl/circt_ucode_rom.hex")
+  ) dut (
       .clk      (clk),
       .rst      (rst),
       .start    (start),
@@ -22,7 +26,8 @@ module tb_pqc_ecc;
       .seed_we  (seed_we),
       .key_byte (key_byte),
       .key_valid(key_valid),
-      .done     (done)
+      .done     (done),
+      .fault    (fault)
   );
 
   always #5 clk = ~clk;

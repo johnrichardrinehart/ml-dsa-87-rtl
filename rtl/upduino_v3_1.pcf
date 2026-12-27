@@ -24,3 +24,4 @@ set_io key_byte[6]  2
 set_io key_byte[7]  3
 set_io key_valid    4
 set_io done         6
+set_io fault        9

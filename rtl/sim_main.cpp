@@ -1,6 +1,5 @@
-// Cycle-driven C++ testbench for RTL and post-P&R icebox_vlog netlists.
-// Supports both golden comparison (./Vsim [algo]) and arbitrary IV runs:
-//   ./Vsim --algo <0..6> --seed-hex <64-hex-chars> --dump-key <out.hex> [--cycles-out <cyc.txt>]
+// Cycle-driven C++ testbench for RV32IC+CIRCT, CPU-free CIRCT, and post-P&R netlists.
+// Supports golden comparison, arbitrary IV runs, and glitch/computational fault-injection tests.
 #ifdef __clang__
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Weverything"
@@ -20,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace {
@@ -76,34 +76,50 @@ std::vector<uint8_t> parse_seed_hex(const char *hex) {
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     int target_algo = -1;
+    const char *golden_dir = "rtl/golden";
     const char *seed_hex_arg = nullptr;
     const char *dump_key_path = nullptr;
     const char *cycles_out_path = nullptr;
+    bool inject_glitch = false;
+    uint64_t inject_math_cyc = 0;
+#ifndef POST_PNR
+    uint32_t inject_math_word = 0;
+#endif
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--algo") == 0 && i + 1 < argc) {
             target_algo = static_cast<int>(strtol(argv[++i], nullptr, 10));
+        } else if (strcmp(argv[i], "--golden-dir") == 0 && i + 1 < argc) {
+            golden_dir = argv[++i];
         } else if (strcmp(argv[i], "--seed-hex") == 0 && i + 1 < argc) {
             seed_hex_arg = argv[++i];
         } else if (strcmp(argv[i], "--dump-key") == 0 && i + 1 < argc) {
             dump_key_path = argv[++i];
         } else if (strcmp(argv[i], "--cycles-out") == 0 && i + 1 < argc) {
             cycles_out_path = argv[++i];
+        } else if (strcmp(argv[i], "--inject-glitch") == 0) {
+            inject_glitch = true;
+        } else if (strcmp(argv[i], "--inject-math-fault") == 0 && i + 2 < argc) {
+            inject_math_cyc = strtoull(argv[++i], nullptr, 0);
+#ifdef POST_PNR
+            (void)argv[++i];
+#else
+            inject_math_word = static_cast<uint32_t>(strtoul(argv[++i], nullptr, 0));
+#endif
         } else if (argv[i][0] != '-') {
             target_algo = static_cast<int>(strtol(argv[i], nullptr, 10));
         }
     }
 
-    const char *const gfiles[7] = {
-        "rtl/golden/algo0_mldsa44.hex", "rtl/golden/algo1_mldsa65.hex",
-        "rtl/golden/algo2_mldsa87.hex", "rtl/golden/algo3_ed25519.hex",
-        "rtl/golden/algo4_p256.hex",    "rtl/golden/algo5_p384.hex",
-        "rtl/golden/algo6_p521.hex",
+    const char *const gnames[7] = {
+        "algo0_mldsa44.hex", "algo1_mldsa65.hex", "algo2_mldsa87.hex", "algo3_ed25519.hex",
+        "algo4_p256.hex",    "algo5_p384.hex",    "algo6_p521.hex",
     };
     const size_t exp_lens[7] = {3872, 5984, 7488, 96, 97, 145, 199};
 
+    const std::string seed_path = std::string(golden_dir) + "/seed.hex";
     const std::vector<uint8_t> seed =
-        seed_hex_arg ? parse_seed_hex(seed_hex_arg) : load_hex("rtl/golden/seed.hex");
+        seed_hex_arg ? parse_seed_hex(seed_hex_arg) : load_hex(seed_path.c_str());
 
     auto *dut = new Vpqc_ecc_ice40;
     const auto tick = [&]() {
@@ -136,6 +152,7 @@ int main(int argc, char **argv) {
 
     const int a_start = (target_algo >= 0) ? target_algo : 0;
     const int a_end = (target_algo >= 0) ? target_algo : 6;
+    const bool expect_fault = inject_glitch || (inject_math_cyc > 0);
 
     for (int a = a_start; a <= a_end; a++) {
         if (a < 0 || a > 6) {
@@ -145,15 +162,17 @@ int main(int argc, char **argv) {
         }
         const auto ua = static_cast<size_t>(a);
         std::vector<uint8_t> exp;
-        if (!dump_key_path) {
-            exp = load_hex(gfiles[ua]);
+        if (!dump_key_path && !expect_fault) {
+            const std::string gpath = std::string(golden_dir) + "/" + gnames[ua];
+            exp = load_hex(gpath.c_str());
         }
         std::vector<uint8_t> got;
         got.reserve(exp_lens[ua]);
         uint64_t cyc = 0;
-#ifndef POST_PNR
+#if !defined(POST_PNR) && !defined(SIM_CPU_FREE)
         uint32_t min_sp = 0xFFFFFFFFu;
         const uint32_t stack_top = (MEM_WORDS_PARAM * 4u) - 128u;
+        bool sp_armed = false;
 #endif
 
         dut->algo_sel = static_cast<uint8_t>(a);
@@ -161,17 +180,31 @@ int main(int argc, char **argv) {
         tick();
         dut->start = 0;
 
-        while (!dut->done) {
-            tick();
-            cyc++;
+        while (!dut->done && !dut->fault) {
+            if (inject_glitch && cyc == 2000) {
+                dut->start = 1;
+            }
 #ifndef POST_PNR
+            if (inject_math_cyc > 0 && cyc == inject_math_cyc) {
+                dut->rootp->pqc_ecc_ice40__DOT__mem[inject_math_word] ^= 0x13579BDFu;
+            }
+#endif
+            tick();
+            if (inject_glitch && cyc == 2000) {
+                dut->start = 0;
+            }
+            cyc++;
+#if !defined(POST_PNR) && !defined(SIM_CPU_FREE)
             const uint32_t sp = dut->rootp->pqc_ecc_ice40__DOT__mem[MEM_WORDS_PARAM - 32 + 2];
-            if (sp >= 0x400u && sp < min_sp) {
+            if (sp == stack_top) {
+                sp_armed = true;
+            }
+            if (sp_armed && sp >= 0x400 && sp < min_sp) {
                 min_sp = sp;
             }
 #endif
             if (dut->key_valid) {
-                if (!dump_key_path) {
+                if (!dump_key_path && !expect_fault) {
                     const size_t idx = got.size();
                     if (idx >= exp.size() || dut->key_byte != exp[idx]) {
                         (void)fprintf(
@@ -184,12 +217,47 @@ int main(int argc, char **argv) {
                 }
                 got.push_back(dut->key_byte);
             }
-            if (cyc > 3500000000ULL) {
+            if (cyc > 3800000000ULL) {
                 (void)fprintf(stderr, "TIMEOUT algo %d at byte %zu/%zu\n", a, got.size(),
                               exp_lens[ua]);
                 delete dut;
                 return 1;
             }
+        }
+
+        if (expect_fault) {
+            if (!dut->fault || dut->done) {
+                (void)fprintf(stderr, "FAULT SENSOR FAIL algo %d: fault=%d done=%d emitted=%zu\n",
+                              a, dut->fault, dut->done, got.size());
+                delete dut;
+                return 1;
+            }
+            for (int k = 0; k < 32; k++) {
+                tick();
+                if (!dut->fault || dut->done || dut->key_valid || dut->key_byte != 0) {
+                    (void)fprintf(stderr, "FAULT LOCKOUT LEAK algo %d at post-fault cyc %d\n", a,
+                                  k);
+                    delete dut;
+                    return 1;
+                }
+            }
+            if (a >= 3 && !got.empty()) {
+                (void)fprintf(stderr, "ECC FAULT LEAKED %zu BYTES BEFORE LOCKOUT\n", got.size());
+                delete dut;
+                return 1;
+            }
+            printf("FAULT SENSOR PASS algo %d: trapped at %llu cyc (emitted=%zu/%zu B, sticky "
+                   "lockout OK)\n",
+                   a, static_cast<unsigned long long>(cyc), got.size(), exp_lens[ua]);
+            delete dut;
+            return 0;
+        }
+
+        if (dut->fault) {
+            (void)fprintf(stderr, "UNEXPECTED FAULT algo %d at cyc %llu\n", a,
+                          static_cast<unsigned long long>(cyc));
+            delete dut;
+            return 1;
         }
         if (got.size() != exp_lens[ua]) {
             (void)fprintf(stderr, "LEN FAIL algo %d: got %zu exp %zu\n", a, got.size(),
@@ -232,8 +300,12 @@ int main(int argc, char **argv) {
                 return 1;
             }
         }
-#ifdef POST_PNR
+#if defined(POST_PNR)
         printf("POST-PNR BITSTREAM PASS algo %d: %5zu B | %10llu cyc\n", a, got.size(),
+               static_cast<unsigned long long>(cyc));
+#elif defined(SIM_CPU_FREE)
+        printf("CIRCT-FSM %s algo %d: %5zu B | %10llu cyc | stack=0 B (CPU-free)\n",
+               dump_key_path ? "EMIT" : "PASS", a, got.size(),
                static_cast<unsigned long long>(cyc));
 #else
         printf("RTL %s algo %d: %5zu B | %10llu cyc | min_sp=0x%04x (used=%u B)\n",

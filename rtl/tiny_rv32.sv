@@ -1,9 +1,10 @@
 // Compact multi-cycle RV32IC processor with EBR-backed register file and shared 33-bit ALU/AGU.
-// Parameter MEM_WORDS must be a multiple of 32 words; SC_HARDENED enables fixed 31-cycle shifts.
+// HARDEN_CT_TIMING enforces fixed 31-cycle shifts; HARDEN_GLITCH_SENSE enables opcode/PC traps.
 module tiny_rv32 #(
-    parameter integer MEM_WORDS   = 2048,
-    parameter bit     SC_HARDENED = 1'b0,
-    parameter integer ADDR_W      = $clog2(MEM_WORDS)
+    parameter integer MEM_WORDS           = 2048,
+    parameter bit     HARDEN_CT_TIMING    = 1'b0,
+    parameter bit     HARDEN_GLITCH_SENSE = 1'b0,
+    parameter integer ADDR_W              = $clog2(MEM_WORDS)
 ) (
     input  wire              clk,
     input  wire              rst,
@@ -19,7 +20,8 @@ module tiny_rv32 #(
     output wire [       2:0] mmio_addr,
     output wire [      31:0] mmio_wdata,
     input  wire [      31:0] mmio_rdata,
-    input  wire              alu_busy
+    input  wire              alu_busy,
+    output wire              cpu_trap
 );
   localparam logic   [       2:0] S_IF0       = 3'd0;
   localparam logic   [       2:0] S_IF1       = 3'd1;
@@ -309,8 +311,16 @@ module tiny_rv32 #(
   end
 
   wire rd_nz = (rd != 5'd0);
-  wire sh_done = SC_HARDENED ? (sh_rem == 5'd0) : (rs2 == 5'd0);
-  wire exec_sh0 = (!SC_HARDENED) && (alu_b[4:0] == 5'd0);
+  wire sh_done = HARDEN_CT_TIMING ? (sh_rem == 5'd0) : (rs2 == 5'd0);
+  wire exec_sh0 = (!HARDEN_CT_TIMING) && (alu_b[4:0] == 5'd0);
+
+  wire valid_exec_op = (opcode == 7'h37) || (opcode == 7'h6f) || (opcode == 7'h67)
+                      || (opcode == 7'h63) || (opcode == 7'h03) || (opcode == 7'h23)
+                      || (opcode == 7'h13) || (opcode == 7'h33);
+  wire pc_oob_trap = (pc[ADDR_W+1:2] >= REG_BASE);
+  wire rvc_zero_trap = (state == S_IF1) && !seed_we && (if1_hw == 16'h0000);
+  wire bad_op_trap = (state == S_EXEC) && !seed_we && !valid_exec_op;
+  assign cpu_trap = HARDEN_GLITCH_SENSE ? (pc_oob_trap || rvc_zero_trap || bad_op_trap) : 1'b0;
 
   always_comb begin
     mem_addr = pc[ADDR_W+1:2];
@@ -420,15 +430,15 @@ module tiny_rv32 #(
         S_EXEC: begin
           case (opcode)
             7'h6f: begin
-              pc    <= pc_rel_tgt;
+              pc <= pc_rel_tgt;
               state <= S_IF0;
             end
             7'h67: begin
-              pc    <= eff_addr[ADDR_W+1:1];
+              pc <= eff_addr[ADDR_W+1:1];
               state <= S_IF0;
             end
             7'h63: begin
-              pc    <= br_target;
+              pc <= br_target;
               state <= S_IF1;
             end
             7'h03: begin
@@ -447,7 +457,7 @@ module tiny_rv32 #(
             end
             default: begin
               if (is_shift_op && !exec_sh0) begin
-                if (SC_HARDENED) sh_rem <= 5'd30;
+                if (HARDEN_CT_TIMING) sh_rem <= 5'd30;
                 if (alu_b[4:0] != 5'd0) begin
                   ir[24:20] <= alu_b[4:0] - 5'd1;
                   rs1_val   <= sh_next_val;
@@ -467,7 +477,7 @@ module tiny_rv32 #(
             pc    <= seq_pc[ADDR_W+1:1];
             state <= S_IF0;
           end else begin
-            if (SC_HARDENED) sh_rem <= sh_rem - 5'd1;
+            if (HARDEN_CT_TIMING) sh_rem <= sh_rem - 5'd1;
             if (rs2 != 5'd0) begin
               ir[24:20] <= rs2 - 5'd1;
               rs1_val   <= sh_next_val;

@@ -1,11 +1,11 @@
 // CIRCT MLIR hardware datapath for 32x32->72-bit shift-and-add multiply-accumulate (0 DSP blocks).
-// When sc_hardened is 1, a shadow 72-bit accumulator balances per-bit switching energy on 0 multiplier bits.
+// Input harden_mac_power (HARDEN_MASK bit 1) enables a shadow 72-bit accumulator on 0 multiplier bits.
 module {
   hw.module @crypto_alu(
-    in  %clk         : !seq.clock,
-    in  %rst         : i1,
-    in  %sc_hardened : i1,
-    in  %cmd_valid   : i1,
+    in  %clk              : !seq.clock,
+    in  %rst              : i1,
+    in  %harden_mac_power : i1,
+    in  %cmd_valid        : i1,
     in  %cmd_we      : i1,
     in  %cmd_addr    : i3,
     in  %cmd_wdata   : i32,
@@ -55,7 +55,7 @@ module {
     %re_pop  = comb.and %fire_re, %is_hi_pop : i1
     %we_mac  = comb.and %fire_we, %is_mac : i1
     %re_dp0  = comb.and %fire_re, %is_dpop : i1
-    %re_dpop = comb.and %sc_hardened, %re_dp0 : i1
+    %re_dpop = comb.and %harden_mac_power, %re_dp0 : i1
 
     %sh_amt    = comb.concat %c0_i27, %idx : i27, i5
     %b_sh      = comb.shru %cmd_wdata, %sh_amt : i32
@@ -64,7 +64,7 @@ module {
     %not_b_bit = comb.xor %b_bit, %true : i1
     %do_add    = comb.and %is_busy, %b_bit : i1
     %busy_nb   = comb.and %is_busy, %not_b_bit : i1
-    %do_dummy  = comb.and %sc_hardened, %busy_nb : i1
+    %do_dummy  = comb.and %harden_mac_power, %busy_nb : i1
 
     %add_lhs = comb.mux %do_dummy, %dummy_acc, %acc : i72
     %a_ext   = comb.concat %c0_i8, %op_a : i8, i64
@@ -95,7 +95,7 @@ module {
     %dm_1       = comb.mux %do_dummy, %acc_sum, %dm_0      : i72
     %next_dummy = comb.mux %we_zhi,   %c0_i72,  %dm_1      : i72
 
-    %show_dummy = comb.and %sc_hardened, %is_dpop : i1
+    %show_dummy = comb.and %harden_mac_power, %is_dpop : i1
     %out_rdata  = comb.mux %show_dummy, %dummy_lo, %acc_lo : i32
 
     hw.output %out_rdata, %is_busy : i32, i1
