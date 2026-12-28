@@ -67,9 +67,49 @@
         yosys = pkgs.yosys.overrideAttrs (old: {
           patches = (old.patches or [ ]) ++ [
             (pkgs.fetchpatch {
-              name = "yosys-ice40-cells-sim-wall.patch";
-              url = "https://github.com/johnrichardrinehart/yosys/commit/27326f5e575a4f670cb0b9621dbe20249b5a00ca.patch";
-              hash = "sha256-y0wcxX51dYLIbsAs+GfXolrGepbaHVV4pBtoHKVuM5o=";
+              name = "ice40-cells-sim-genunnamed.patch";
+              url = "https://github.com/johnrichardrinehart/yosys/commit/9bb16ee29c4d8840c0ab9d504e2cbf8a731a94a6.patch";
+              hash = "sha256-gTKG5KWaPDQQvDYtCPXskK4JFAlL16ZHYmauRocJy6o=";
+            })
+            (pkgs.fetchpatch {
+              name = "ice40-cells-sim-mac16-widthexpand.patch";
+              url = "https://github.com/johnrichardrinehart/yosys/commit/63ce56590062a918ea42dd120e2a6e13ec7e0d3e.patch";
+              hash = "sha256-0mTXmvGwI3NT+DAuTUPB15R4zDgMjL8Y4NgLeKGr7/Y=";
+            })
+            (pkgs.fetchpatch {
+              name = "ice40-cells-sim-spram-multidriven.patch";
+              url = "https://github.com/johnrichardrinehart/yosys/commit/a9c23b5c25d6f19230e090d23fc1ab190f963179.patch";
+              hash = "sha256-Dw5H7I8LKP0w/PMTa4RaXSejr6VBnhT5wY59xiXXCP8=";
+            })
+            (pkgs.fetchpatch {
+              name = "ice40-cells-sim-lc-procassinit.patch";
+              url = "https://github.com/johnrichardrinehart/yosys/commit/fc3efed322b6636247ca65eeac78ba3b53bd8ef6.patch";
+              hash = "sha256-NKwU9AVvxLBNZGRHlJqvY0pTP6jQhBQt5Lo9zP0kRWg=";
+            })
+            (pkgs.fetchpatch {
+              name = "ice40-cells-sim-sb-io-tristate-clken.patch";
+              url = "https://github.com/johnrichardrinehart/yosys/commit/4f2fa90ebb086aecd5323ed686217d77521a6f09.patch";
+              hash = "sha256-K14/2/xCWNNNoqY0n9C/Oru2ZDq2JwbLiwiV6sMC2lc=";
+            })
+            (pkgs.fetchpatch {
+              name = "ice40-cells-sim-combdly.patch";
+              url = "https://github.com/johnrichardrinehart/yosys/commit/141b48cfa46f8a394da96253f354c03e64c4224b.patch";
+              hash = "sha256-/DNVIPAHFQXB4nsKmptQO3c9SRRC8qcr0k+0ta/qVf4=";
+            })
+            (pkgs.fetchpatch {
+              name = "ice40-cells-sim-unused-signals.patch";
+              url = "https://github.com/johnrichardrinehart/yosys/commit/1cf2eb8013cdeadcbde4604334097e7419191a72.patch";
+              hash = "sha256-5I3b/jtv3dXbmqUNW5ZRV1ESHeIdYZ1vECpxGF7Ps9o=";
+            })
+            (pkgs.fetchpatch {
+              name = "ice40-cells-sim-blackbox-lint.patch";
+              url = "https://github.com/johnrichardrinehart/yosys/commit/0d801b60600c2a85e5d18603e7a903c6a0459535.patch";
+              hash = "sha256-BwI7zhjycXCq5O5wlQY1AdWQHZ5ocO8yNF2ttccw98M=";
+            })
+            (pkgs.fetchpatch {
+              name = "ice40-cells-sim-lib-file-lint.patch";
+              url = "https://github.com/johnrichardrinehart/yosys/commit/abb2bad884aac58bd61a805d4757c5affe79e3c0.patch";
+              hash = "sha256-l4nXVP51add2o3FVMj8YYUZQTBLq/OcbHU5EcIsdrJI=";
             })
           ];
           doCheck = false;
@@ -77,11 +117,41 @@
 
         icestorm = pkgs.icestorm.overrideAttrs {
           version = "0-unstable-2026-12-27";
-          src = pkgs.fetchFromGitHub {
-            owner = "johnrichardrinehart";
-            repo = "icestorm";
-            rev = "3e976e5fe9deb5ca8bacdc3a05f498dc89ba8641";
-            hash = "sha256-L81aiwGMYX41L8hD8PMbANFnQIzf3nzHNGsPPr76NJ8=";
+          src = pkgs.applyPatches {
+            name = "icestorm-wall-patched-src";
+            src = pkgs.fetchFromGitHub {
+              owner = "YosysHQ";
+              repo = "icestorm";
+              rev = "3e2956fe3bb7d216d3e796a3ad5e8e122b7ae1a7";
+              hash = "sha256-YNx0Koz1mA5+cycdmfArSkLUZZFmZIuJS/s9qRpp7KA=";
+            };
+            patches = [
+              (pkgs.fetchpatch {
+                name = "icebox-vlog-timescale.patch";
+                url = "https://github.com/johnrichardrinehart/icestorm/commit/715b113bd389a202908ed2fbdcea0ccb2977169b.patch";
+                hash = "sha256-6LmhYEGpMjNm8lVq664i60w6dKKMsy0ubIHaYZ5iTvI=";
+              })
+              (pkgs.fetchpatch {
+                name = "icebox-vlog-ramt-orphan-open-nets.patch";
+                url = "https://github.com/johnrichardrinehart/icestorm/commit/a96f94b0b85aa379ab17aee62b2dea4e37cc05c8.patch";
+                hash = "sha256-snlJrK8LO9gqbUTgXxP7oEMKX4X98Fg+k8se2k+PGgc=";
+              })
+              (pkgs.fetchpatch {
+                name = "icebox-vlog-ansi-port-redecl.patch";
+                url = "https://github.com/johnrichardrinehart/icestorm/commit/0805b3c747e0be99789679551751a40e5276ef7b.patch";
+                hash = "sha256-NerHn6SjTXNkPIoi/ORcHeK3fCCZJAhhM9cu3vjnY7M=";
+              })
+              (pkgs.fetchpatch {
+                name = "icebox-vlog-procassinit.patch";
+                url = "https://github.com/johnrichardrinehart/icestorm/commit/80be6f38b91db4fdb4775f4319711a8c810ac022.patch";
+                hash = "sha256-fGCICO92xphZ/mSD2RHgcPjq458twdIH7WDN3Yi7WQs=";
+              })
+              (pkgs.fetchpatch {
+                name = "icebox-vlog-unused-nets.patch";
+                url = "https://github.com/johnrichardrinehart/icestorm/commit/30a25878e28b5f5c5f4289bb68f6483a8849ca85.patch";
+                hash = "sha256-j8jFrigM4qYs1rOK1LYQ1FomJywVn73vyWA8RNX3Joo=";
+              })
+            ];
           };
         };
 
